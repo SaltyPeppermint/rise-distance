@@ -1,6 +1,6 @@
 """Generate memory-intensive start/goal problems via `start` -> `sample` -> `attempt`.
 
-Keeps pairs reaching `min_rss` and writes `problems.json` and `problem_args.json`.
+Keeps start terms with all `goals` proven at `min_rss` and writes `problems.json` and `problem_args.json`.
 """
 
 import hashlib
@@ -254,7 +254,16 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
     ]
 
     measured = await fan_out(lambda p: run_attempt(args, limit, flags, p), pairs, "attempt")
-    problems = [row for row in measured if (row["peak_rss"] or 0) >= min_rss]
+    heavy = [row for row in measured if (row["peak_rss"] or 0) >= min_rss]
+    proven = [row for row in heavy if row["reached"]]
+    dropped_unreached = len(heavy) - len(proven)
+
+    # Keep only complete start terms so `n_starts` always yields `n_starts * goals` pairs.
+    by_start: dict[str, list[dict[str, Any]]] = {}
+    for row in proven:
+        by_start.setdefault(row["start"], []).append(row)
+    problems = [row for rows in by_start.values() if len(rows) == args.goals for row in rows]
+    dropped_partial = len(proven) - len(problems)
 
     (out / "problems.json").write_text(json.dumps(problems, indent=2))
     (out / "problem_args.json").write_text(
@@ -269,9 +278,10 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
         )
     )
 
-    reached = sum(row["reached"] for row in problems)
+    kept_starts = len(problems) // args.goals
     return (
-        f"Kept {len(problems)}/{len(measured)} pair(s) at peak RSS >= {min_rss} bytes "
-        f"({reached} reached the goal) from {len(starts)} start term(s) "
+        f"Kept {len(problems)}/{len(measured)} proven pair(s) across {kept_starts}/{len(starts)} "
+        f"start term(s) at peak RSS >= {min_rss} bytes "
+        f"({dropped_unreached} unreached, {dropped_partial} partial-start dropped) "
         f"-> {out / 'problems.json'}"
     )
