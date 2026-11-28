@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 from tqdm import tqdm
 
@@ -34,13 +34,33 @@ SAMPLE_BIN = Path("target/release/sample")
 ATTEMPT_BIN = Path("target/release/attempt")
 
 
-# Where `log` writes; `experiment.py` sets it per run.
-LOG_FILE: ContextVar[TextIO | None] = ContextVar("LOG_FILE", default=None)
+# Where `log` writes: `RUN_LOG` captures a guided-search run's own logs; otherwise
+# `log` prints to stderr and mirrors to `EXPERIMENT_LOG`.
+RUN_LOG: ContextVar[TextIO | None] = ContextVar("RUN_LOG", default=None)
+EXPERIMENT_LOG: ContextVar[TextIO | None] = ContextVar("EXPERIMENT_LOG", default=None)
+
+
+@contextlib.contextmanager
+def log_to(
+    var: ContextVar[TextIO | None], path: Path, mode: Literal["w", "a"] = "w"
+) -> Generator[None]:
+    """Bind `var` to an open log file at `path` for the duration of the block."""
+    with path.open(mode, buffering=1) as log_file:
+        token = var.set(log_file)
+        try:
+            yield
+        finally:
+            var.reset(token)
 
 
 def log(message: str) -> None:
-    """Write `message` to the current run's log file, or above the progress bars on stderr."""
-    tqdm.write(message, file=LOG_FILE.get() or sys.stderr)
+    """Write `message` to `RUN_LOG` if set, otherwise to stderr and `EXPERIMENT_LOG`."""
+    if (run_log := RUN_LOG.get()) is not None:
+        run_log.write(f"{message}\n")
+        return
+    tqdm.write(message, file=sys.stderr)
+    if (exp_log := EXPERIMENT_LOG.get()) is not None:
+        exp_log.write(f"{message}\n")
 
 
 def parse_size(s: str) -> int:

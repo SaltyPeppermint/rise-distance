@@ -19,11 +19,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from tqdm import tqdm
-
 from baseline import BaselineArgs, compute_baseline
 from benchmode import benchmode_cgroup, benchmode_cpus, elevate
-from common import LOG_FILE, PrioritySemaphore, PrioritySlot, load_pairs, log, problem_language
+from common import (
+    EXPERIMENT_LOG,
+    RUN_LOG,
+    PrioritySemaphore,
+    PrioritySlot,
+    load_pairs,
+    log,
+    log_to,
+    problem_language,
+)
 from generate_problems import GenerateArgs, generate
 from guided_search import RESULT_FILES, SearchArgs, search
 
@@ -101,19 +108,20 @@ async def run_guided_search(args: SearchArgs, limit: PrioritySlot, label: str) -
 
     A failed run is only warned about, so it does not cancel the others.
     """
-    with (args.output / "experiment.log").open("w", buffering=1) as log_file:
-        # Scoped to this run's task and its subtasks.
-        LOG_FILE.set(log_file)
-        flags = args.model_dump()
-        width = max(map(len, flags))
-        log("FLAGS:\n" + "\n".join(f"    {k:<{width}} : {v}" for k, v in flags.items()))
-        try:
-            summary = await search(args, limit, desc=label, leave=False)
-        except Exception as e:  # noqa: BLE001
-            log(traceback.format_exc())
-            tqdm.write(f"WARNING: run {label} failed: {e!r}", file=sys.stderr)
-            return
-    tqdm.write(f"{label}: {summary}", file=sys.stderr)
+    try:
+        with log_to(RUN_LOG, args.output / "experiment.log"):
+            flags = args.model_dump()
+            width = max(map(len, flags))
+            log("FLAGS:\n" + "\n".join(f"    {k:<{width}} : {v}" for k, v in flags.items()))
+            try:
+                summary = await search(args, limit, desc=label, leave=False)
+            except Exception:
+                log(traceback.format_exc())
+                raise
+    except Exception as e:  # noqa: BLE001
+        log(f"WARNING: run {label} failed: {e!r}")
+        return
+    log(f"{label}: {summary}")
 
 
 async def run_all(runs: list[SearchArgs], slots: PrioritySemaphore) -> None:
@@ -127,10 +135,9 @@ async def run_all(runs: list[SearchArgs], slots: PrioritySemaphore) -> None:
     pairs = str(min(counts)) if len(counts) == 1 else f"{min(counts)}-{max(counts)}"
     varying = f", varying {', '.join(distinct)}" if distinct else ""
     cpus = ",".join(map(str, slots.cpus))
-    print(
+    log(
         f"Running {len(runs)} guided search(es) over {pairs} pair(s) "
-        f"on {len(slots.cpus)} isolated core(s) ({cpus}){varying}",
-        file=sys.stderr,
+        f"on {len(slots.cpus)} isolated core(s) ({cpus}){varying}"
     )
     # Padded per column, so the labels (and with them the bars) line up.
     cells = [
@@ -167,7 +174,7 @@ def existing_runs(base: Path) -> tuple[set[str], dict[str, Path]]:
             config["output"] = run_dir
             key = config_key(SearchArgs(**config))
         except ValueError as e:
-            print(f"Ignoring incompatible config in {run_dir}: {e}", file=sys.stderr)
+            log(f"Ignoring incompatible config in {run_dir}: {e}")
             continue
         if all((run_dir / name).is_file() for name in RESULT_FILES):
             completed.add(key)
@@ -193,7 +200,7 @@ async def generate_problems(slots: PrioritySemaphore, language: str, problems: P
         goals=2,
         output=problems,
     )
-    print(await generate(args, slots.at(0)), file=sys.stderr)
+    log(await generate(args, slots.at(0)))
 
 
 async def experiment(slots: PrioritySemaphore, language: str) -> None:
@@ -202,53 +209,55 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
     output_base.mkdir(parents=True, exist_ok=True)
     suffix = f"{datetime.now().astimezone():%Y-%m-%dT%H:%M}_{git_short_hash()}"
 
-    # PROBLEM GENERATION (automatic when the problem folder does not yet exist)
-    if (problems / "problems.json").is_file():
-        actual = problem_language(problems)
-        if actual != language:
-            raise ValueError(f"{problems} holds {actual!r} problems, expected {language!r}")
-    else:
-        await generate_problems(slots, language, problems)
+    with log_to(EXPERIMENT_LOG, DATA_BASE / EXPERIMENT / language / "experiment.log", "a"):
+        log(f"=== {language} ({suffix}) ===")
 
-    # BASELINE, shared by every run below
-    baseline_args = BaselineArgs(path=problems, output=baseline, **BASELINE_FLAGS)
-    print(await compute_baseline(baseline_args, slots.at(0)), file=sys.stderr)
-
-    # GRID SEARCH
-    # Validated before any run folder is created; skip completed and resume aborted in place.
-    desired = [
-        SearchArgs(
-            **{**BASE_FLAGS, **budget, **dict(zip(GRID, values))},
-            path=problems,
-            baseline=baseline,
-            output=output_base,
-        )
-        for budget, values in itertools.product(BUDGETS, itertools.product(*GRID.values()))
-    ]
-    completed, aborted = existing_runs(output_base)
-    runs: list[SearchArgs] = []
-    skipped = resumed = created = 0
-    for args in desired:
-        key = config_key(args)
-        if key in completed:
-            skipped += 1
-        elif key in aborted:
-            runs.append(args.model_copy(update={"output": aborted[key]}))
-            resumed += 1
+        # PROBLEM GENERATION (automatic when the problem folder does not yet exist)
+        if (problems / "problems.json").is_file():
+            actual = problem_language(problems)
+            if actual != language:
+                raise ValueError(f"{problems} holds {actual!r} problems, expected {language!r}")
         else:
-            runs.append(args.model_copy(update={"output": new_run_dir(output_base, suffix)}))
-            created += 1
+            await generate_problems(slots, language, problems)
 
-    if skipped or resumed:
-        print(
-            f"Grid in {output_base}: {skipped} completed (skipped), "
-            f"{resumed} aborted (resuming), {created} new",
-            file=sys.stderr,
-        )
-    if not runs:
-        return
+        # BASELINE, shared by every run below
+        baseline_args = BaselineArgs(path=problems, output=baseline, **BASELINE_FLAGS)
+        log(await compute_baseline(baseline_args, slots.at(0)))
 
-    await run_all(runs, slots)
+        # GRID SEARCH
+        # Validated before any run folder is created; skip completed and resume aborted in place.
+        desired = [
+            SearchArgs(
+                **{**BASE_FLAGS, **budget, **dict(zip(GRID, values))},
+                path=problems,
+                baseline=baseline,
+                output=output_base,
+            )
+            for budget, values in itertools.product(BUDGETS, itertools.product(*GRID.values()))
+        ]
+        completed, aborted = existing_runs(output_base)
+        runs: list[SearchArgs] = []
+        skipped = resumed = created = 0
+        for args in desired:
+            key = config_key(args)
+            if key in completed:
+                skipped += 1
+            elif key in aborted:
+                runs.append(args.model_copy(update={"output": aborted[key]}))
+                resumed += 1
+            else:
+                runs.append(args.model_copy(update={"output": new_run_dir(output_base, suffix)}))
+                created += 1
+
+        if skipped or resumed:
+            log(
+                f"Grid in {output_base}: {skipped} completed (skipped), "
+                f"{resumed} aborted (resuming), {created} new"
+            )
+        if not runs:
+            return
+
+        await run_all(runs, slots)
 
 
 async def run_languages(slots: PrioritySemaphore, languages: list[str]) -> int:
