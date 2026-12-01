@@ -256,7 +256,7 @@ impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
     /// The exact scan grows budgets geometrically starting at `min_size(root)`
     /// and stops at the exact acyclic max size (if finite) or when all
     /// reachable terms match `prev` 1-to-1. See
-    /// `docs/counting/novel_size_search.md`.
+    /// `docs/frontier_counting.md`.
     ///
     /// # Errors
     ///

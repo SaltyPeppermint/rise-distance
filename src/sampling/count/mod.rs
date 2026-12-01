@@ -3,7 +3,7 @@
 //! Because an e-node costs one, counts at a size depend only on smaller sizes,
 //! handling cyclic e-graphs without a fixpoint. Root budgets restrict counting
 //! to states usable below the requested size limit.
-//! See `docs/counting/layered_counting.md`.
+//! See `docs/egraph_counting.md`.
 
 mod budgets;
 pub(super) mod novel;
