@@ -36,7 +36,7 @@ from guided_search import RESULT_FILES, SearchArgs, search
 
 # The experiment (results go under `data/<EXPERIMENT>/<language>/{problems,baseline,guided_search}`).
 DATA_BASE = Path("data")
-EXPERIMENT = "expensive-bird"
+EXPERIMENT = "fancy-sparrow"
 
 # Shared by `baseline.py` and `guided_search.py`, so both compute the same baseline.
 BASELINE_FLAGS: dict[str, Any] = {"max_rss": "450M", "n_starts": 100}
@@ -44,7 +44,7 @@ BASELINE_FLAGS: dict[str, Any] = {"max_rss": "450M", "n_starts": 100}
 BASE_FLAGS: dict[str, Any] = {
     **BASELINE_FLAGS,
     "sampling_retries": 50,
-    # "seed": 456,
+    "seed": 123,
     # "frontier": True,
     # "sample_policy": "count",
     "tree_width": 30,
@@ -63,7 +63,7 @@ BUDGETS: tuple[dict[str, Any], ...] = (
 )
 
 GRID: dict[str, tuple[Any, ...]] = {
-    "seed": (123, 456),
+    # "seed": (123, 456),
     "sample_policy": ("uniform", "count"),
     # "tree_width": (2, 6),
     # "sampling_backoff": ("gallop", "linear"),
@@ -186,7 +186,7 @@ def existing_runs(base: Path) -> tuple[set[str], dict[str, Path]]:
 
 async def generate_problems(slots: PrioritySemaphore, language: str, problems: Path) -> None:
     args = GenerateArgs(
-        starts=1000,
+        starts=400,
         min_size=30,
         max_size=60,
         language=language,

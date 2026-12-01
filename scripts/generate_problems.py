@@ -55,7 +55,7 @@ class GenerateArgs(BaseModel):
     )
 
     # Eqsat limits, shared by all three stages
-    max_iters: int = Field(default=11, gt=0, description="Maximum eqsat iterations.")
+    max_iters: int = Field(default=16, gt=0, description="Maximum eqsat iterations.")
 
     max_nodes: int = Field(default=100_000, gt=0, description="Maximum eqsat egraph nodes.")
 
