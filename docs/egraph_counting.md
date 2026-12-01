@@ -38,17 +38,15 @@ budgets** (`MinSizes` + `RootBudgets`).
 Define `whole(c, s)` as the number of concrete terms of exact AST node count
 `s` extractable from canonical e-class `c`.
 
-An e-node `f(c_1, ..., c_k)` in class `c` spends `1` node on `f` itself,
-leaving `s - 1` nodes to split among its `k` children:
+An e-node $f(c_1, \dots, c_k)$ in class $c$ spends $1$ node on $f$ itself,
+leaving $s - 1$ nodes to split among its $k$ children:
 
-```text
-whole(c, s) = sum over e-nodes f(c_1, ..., c_k) in c
-              sum over s_1 + ... + s_k = s - 1
-              product_i whole(c_i, s_i)
-```
+$$
+\text{whole}(c, s) = \sum_{f(c_1, \dots, c_k) \in c} \; \sum_{s_1 + \dots + s_k = s - 1} \; \prod_{i=1}^{k} \text{whole}(c_i, s_i)
+$$
 
-Notice the key property: every child term has size `s_i >= 1`, so **every
-`s_i` is strictly less than `s`**.
+Notice the key property: every child term has size $s_i \ge 1$, so **every
+$s_i$ is strictly less than $s$**.
 
 That means layer `s` only ever reads already-finished layers `1..s - 1`. Even
 when e-classes form a cycle, the expanded `(e-class, size)` dependency graph is
@@ -84,23 +82,23 @@ Given a production's children `[k_0, ..., k_{m-1}]` and child size budget
 `total = s - 1`, `LayerTable::node_count` specializes by arity to avoid
 unnecessary allocations:
 
-| Arity | How it computes the count at `total = s - 1` | Extra memory |
+| Arity | How it computes the count at $t = s - 1$ | Extra memory |
 | :--- | :--- | :--- |
-| **0 (leaf)** | `1` if `total == 0` (`s == 1`), else `0` | None |
-| **1 (unary)** | Direct lookup: `hist(k_0)[total]` | None |
-| **2 (binary)** | Pointwise convolution: `sum_{a + b = total} hist(k_0)[a] * hist(k_1)[b]` | None |
-| **≥ 3** | Incremental **suffix convolution cache** `S_i(t)` | `m - 2` sparse maps per active node |
+| **0 (leaf)** | $1$ if $t = 0$ ($s = 1$), else $0$ | None |
+| **1 (unary)** | Direct lookup: $\text{hist}(k_0)[t]$ | None |
+| **2 (binary)** | Pointwise convolution: $\sum_{a + b = t} \text{hist}(k_0)[a] \cdot \text{hist}(k_1)[b]$ | None |
+| **$\ge 3$** | Incremental **suffix convolution cache** $S_i(t)$ | $m - 2$ sparse maps per active node |
 
-For arity `m >= 3`, `S_i(t)` stores the number of ways children `i..m` can sum
-to total size `t` (for `i = 1..m - 1`). At each new layer `s`, `node_count`
-extends each suffix table by just the single new total `t = s - 1`:
+For arity $m \ge 3$, $S_i(t)$ stores the number of ways children $i \dots m$
+can sum to total size $t$ (for $i = 1, \dots, m - 2$). At each new layer $s$,
+`node_count` extends each suffix table by just the single new total $t = s - 1$:
 
-```text
-S_i(t) = sum over sigma of hist(k_i)[sigma] * S_{i+1}(t - sigma)
-```
+$$
+S_i(t) = \sum_{\sigma \ge 1} \text{hist}(k_i)[\sigma] \cdot S_{i+1}(t - \sigma)
+$$
 
-Because `sigma >= 1`, `t - sigma < t` is already finalized. *(This requires
-stepping `total` in ascending order without gaps for each active node key.)*
+Because $\sigma \ge 1$, $t - \sigma < t$ is already finalized. *(This requires
+stepping $t$ in ascending order without gaps for each active node key.)*
 
 When counting finishes, `LayerTable::into_data()` **drops the entire suffix
 cache**. Top-down drawing recomputes suffix convolutions on demand only for the
@@ -137,15 +135,17 @@ Because `MinSizes` depends only on the e-graph (not on `limit`), it is computed
 subterm size** class `c` can ever occupy inside *any* extraction from `root` of
 size `<= limit`.
 
-The intuition is simple: if parent class `p` has budget `budget(p)` and an
-e-node `f(c_1, ..., c_k)` in `p` is used, child `c_i` gets whatever is left
-after paying `1` for `f` and giving every sibling `c_j` (`j != i`) its
+The intuition is simple: if parent class $p$ has budget $\text{budget}(p)$ and
+an e-node $f(c_1, \dots, c_k)$ in $p$ is used, child $c_i$ gets whatever is
+left after paying $1$ for $f$ and giving every sibling $c_j$ ($j \ne i$) its
 *minimum* possible size:
 
-```text
-budget(root)          = limit
-candidate_budget(c_i) = budget(p) - 1 - sum_{j != i} min(c_j)
-```
+$$
+\begin{aligned}
+\text{budget}(\text{root}) &= \text{limit} \\
+\text{candidate\_budget}(c_i) &= \text{budget}(p) - 1 - \sum_{j \ne i} \min(c_j)
+\end{aligned}
+$$
 
 A worklist relaxation propagates budgets downward from `root`, keeping the
 **maximum** candidate budget any parent path can offer to each class.
@@ -174,12 +174,13 @@ Even though `root` has budget `6`, `A` never needs terms of size `3..=6` and
 From `RootBudgets`, two classes of work vanish automatically:
 
 1. **Unreachable or over-budget classes** (those that never receive a budget
-   `>= min(c)`) are omitted from `RootBudgets` entirely.
+   $\ge \min(c)$) are omitted from `RootBudgets` entirely.
 2. **Oversized e-nodes (`node_fits`)** inside a relevant class are skipped
    whenever their cheapest possible term exceeds the class budget:
-   ```text
-   1 + sum_i min(c_i) > budget(c)
-   ```
+
+   $$
+   1 + \sum_{i=1}^{k} \min(c_i) > \text{budget}(c)
+   $$
 
 ### Why capping is exact for `root`
 

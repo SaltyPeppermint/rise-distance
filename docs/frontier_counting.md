@@ -46,22 +46,20 @@ e-graphs:
 > one canonical e-class:** `prev.lookup(t)` returns `Some(pc)` for at most one
 > `prev` class `pc`, or `None` if `t` does not exist in `prev`.
 
-That means for any canonical class `c` in `curr`, the non-novel terms of `c`
-partition **cleanly with zero overlap** by which `prev` class `pc` they land in:
+That means for any canonical class $c$ in `curr`, the non-novel terms of $c$
+partition **cleanly with zero overlap** by which `prev` class $pc$ they land in:
 
-```text
-whole(c, s)     = |{ terms t of size s extractable from curr class c }|
-
-joint(c, pc, s) = |{ terms t of size s extractable from curr class c
-                     such that prev.lookup(t) = Some(pc) }|
-
-non_novel(c, s) = sum over pc of joint(c, pc, s)
-
-novel(c, s)     = whole(c, s) - non_novel(c, s)
-```
+$$
+\begin{aligned}
+\text{whole}(c, s) &= \bigl|\{\, t \text{ of size } s \text{ extractable from } c \,\}\bigr| \\
+\text{joint}(c, pc, s) &= \bigl|\{\, t \text{ of size } s \text{ extractable from } c \mid \text{prev.lookup}(t) = \text{Some}(pc) \,\}\bigr| \\
+\text{non\_novel}(c, s) &= \sum_{pc} \text{joint}(c, pc, s) \\
+\text{novel}(c, s) &= \text{whole}(c, s) - \text{non\_novel}(c, s)
+\end{aligned}
+$$
 
 Because two different `prev` classes can never contain the same concrete term,
-summing `joint(c, pc, s)` over `pc` **never double-counts**.
+summing $\text{joint}(c, pc, s)$ over $pc$ **never double-counts**.
 
 ---
 
@@ -201,28 +199,29 @@ cyclic — so `build` exits immediately with `Err(0)`.
 Once `matches` is built, we step two `LayerTable`s together for
 `s = 1..=try_budgets.limit()`:
 
-1. **`whole`** (key `Id`): counts all terms in `curr` at size `s`.
-2. **`joint`** (key `(Id, PrevId)`): counts shared terms at size `s` using the
+1. **`whole`** (key `Id`): counts all terms in `curr` at size $s$.
+2. **`joint`** (key `(Id, PrevId)`): counts shared terms at size $s$ using the
    exact same `LayerTable` kernel over `matches`:
 
-```text
-joint(c, pc, s) =
-    sum over (e-node idx in c, match m in matches[(c, idx)] with m.prev_class == pc):
-        sum over s_1 + ... + s_k = s - 1:
-            product_i joint(c_i, m.prev_children[i], s_i)
-```
+$$
+\text{joint}(c, pc, s) =
+\sum_{\substack{(n, m) \text{ in } c \\ m.\text{prev\_class} = pc}} \;
+\sum_{s_1 + \dots + s_k = s - 1} \;
+\prod_{i=1}^{k} \text{joint}\bigl(c_i,\, m.\text{prev\_children}[i],\, s_i\bigr)
+$$
 
-Each pair `(c, pc)` inherits `budget(c)` from its current class (since every
-joint term of `(c, pc)` is also a whole term of `c`). Just like `whole`, every
-child size is strictly `< s`, so `step_joint` handles cyclic e-graphs in a
-single pass per layer with **no fixpoint**.
+Each pair $(c, pc)$ inherits $\text{budget}(c)$ from its current class (since
+every joint term of $(c, pc)$ is also a whole term of $c$). Just like `whole`,
+every child size is strictly $< s$, so `step_joint` handles cyclic e-graphs in
+a single pass per layer with **no fixpoint**.
 
-At the end of layer `s`, `step_joint` returns `root_non_novel = sum_pc joint(root, pc, s)`,
+At the end of layer $s$, `step_joint` returns
+$\text{root\_non\_novel} = \sum_{pc} \text{joint}(\text{root}, pc, s)$,
 and we immediately know the exact novel count at `root`:
 
-```text
-novel(root, s) = whole(root, s) - root_non_novel
-```
+$$
+\text{novel}(\text{root}, s) = \text{whole}(\text{root}, s) - \sum_{pc} \text{joint}(\text{root}, pc, s)
+$$
 
 As soon as the cumulative novel count reaches `min_extractable`, we stop —
 we never compute layers beyond the winning size `s`.

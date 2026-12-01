@@ -34,8 +34,8 @@ into two stages:
    proportional to the number of valid completions it leads to.
 
 When every branch is weighted by its exact completion count, the weights
-telescope along any root-to-leaf path and every term of size `n` gets
-probability `1 / counts[n]`.
+telescope along any root-to-leaf path and every term of size $n$ gets
+probability $1 / \text{counts}[n]$.
 
 ---
 
@@ -84,47 +84,55 @@ So `count_terms` tracks counts stratified by the **exact free-variable bitmask**
 - **`tuple_by_fv[k][m][S]`** — number of ordered `k`-tuples of terms whose
   sizes sum to `m` and whose free-variable sets union to `S`.
 
-For each size `n = 1..=target`, three updates run in order:
+For each size $n = 1, \dots, \text{target}$, three updates run in order:
 
-1. **Extend child tuples** for size `m = n - 1`:
-   ```text
-   tuple_by_fv[0][0][∅] = 1
-   tuple_by_fv[k][m][S_L ∪ S_R] += by_fv[j][S_L] * tuple_by_fv[k - 1][m - j][S_R]
-   ```
-2. **Ordinary arity-`k` operators** (each contributes `|ops[k]|` labels):
-   ```text
-   by_fv[n][S] += |ops[k]| * tuple_by_fv[k][n - 1][S]
-   ```
-   *(At `n = 1`, each variable in `grammar.vars` is moved from mask `∅` to its
-   singleton mask `{v}`.)*
-3. **Binder operators** (for `n >= 3`, removing one free variable `v ∈ T`):
-   ```text
-   by_fv[n][T \ {v}] += |binder| * by_fv[n - 2][T]
-   ```
+1. **Extend child tuples** for size $m = n - 1$:
+
+   $$
+   \begin{aligned}
+   \text{tuple\_by\_fv}[0][0][\emptyset] &= 1 \\
+   \text{tuple\_by\_fv}[k][m][S_L \cup S_R] &\mathrel{+}= \text{by\_fv}[j][S_L] \cdot \text{tuple\_by\_fv}[k - 1][m - j][S_R]
+   \end{aligned}
+   $$
+
+2. **Ordinary arity-$k$ operators** (each contributes $|\text{ops}[k]|$ labels):
+
+   $$
+   \text{by\_fv}[n][S] \mathrel{+}= |\text{ops}[k]| \cdot \text{tuple\_by\_fv}[k][n - 1][S]
+   $$
+
+   *(At $n = 1$, each variable in `grammar.vars` is moved from mask $\emptyset$
+   to its singleton mask $\{v\}$.)*
+
+3. **Binder operators** (for $n \ge 3$, removing one free variable $v \in T$):
+
+   $$
+   \text{by\_fv}[n][T \setminus \{v\}] \mathrel{+}= |\text{binder}| \cdot \text{by\_fv}[n - 2][T]
+   $$
 
 After the DP finishes, `count_terms` collapses the bitmask dimension into the
 three compact tables that top-down sampling actually reads:
 
 | Table | Definition | Meaning |
 | :--- | :--- | :--- |
-| `counts[n]` | `sum_S by_fv[n][S]` | Total valid terms of size `n` |
-| `fv_totals[n]` | `sum_S |S| * by_fv[n][S]` | Total valid `(body, var)` pairs with body size `n` |
-| `comps[k][m]` | `sum_S tuple_by_fv[k][m][S]` | Ordered `k`-tuples of terms with total size `m` |
+| `counts[n]` | $\sum_S \text{by\_fv}[n][S]$ | Total valid terms of size $n$ |
+| `fv_totals[n]` | $\sum_S \|S\| \cdot \text{by\_fv}[n][S]$ | Total valid `(body, var)` pairs with body size $n$ |
+| `comps[k][m]` | $\sum_S \text{tuple\_by\_fv}[k][m][S]$ | Ordered $k$-tuples of terms with total size $m$ |
 
 Counts are stored as `f64` because top-down sampling only needs relative
 weights, not exact arbitrary-precision integers.
 
 ### Complexity and the binder-free fast path
 
-With `V = |vars|`, target size `N`, and maximum arity `K`:
-- **Memory:** `O(K · N · 2^V)`
-- **Time:** `O(K · N² · 4^V + |binder| · N · V · 2^V)`
+With $V = |\text{vars}|$, target size $N$, and maximum arity $K$:
+- **Memory:** $O(K N 2^V)$
+- **Time:** $O(K N^2 4^V + |\text{binder}| \cdot N V 2^V)$
 
-Because this is exponential in `V`, it is designed for small fixed variable
+Because this is exponential in $V$, it is designed for small fixed variable
 pools (like Math's `x` and `y`). Two important details:
 
 - **Binder-free fast path:** If `grammar.binder` is empty, free variables never
-  affect validity, so `count_terms` sets `V = 0` (a single empty mask `2^0 = 1`)
+  affect validity, so `count_terms` sets $V = 0$ (a single empty mask $2^0 = 1$)
   regardless of how many variable leaves the grammar has.
 - **Grammar invariant:** When `grammar.binder` is non-empty, every variable in
   `grammar.vars` must appear **exactly once** in the leaf pool `ops[0]`.
@@ -133,41 +141,43 @@ pools (like Math's `x` and `y`). Two important details:
 
 ## Stage 2: Top-down sampling (`gen_sized`)
 
-To draw a term of exact size `n`:
+To draw a term of exact size $n$:
 
 1. **Pick a root shape** (`Arity(k)` or `Binder`), weighted by its exact count
-   at size `n`:
-   - `Arity(k)` has weight `|ops[k]| * comps[k][n - 1]`
-   - `Binder` has weight `|binder| * fv_totals[n - 2]` (for `n >= 3`)
+   at size $n$:
+   - `Arity(k)` has weight $|\text{ops}[k]| \cdot \text{comps}[k][n - 1]$
+   - `Binder` has weight $|\text{binder}| \cdot \text{fv\_totals}[n - 2]$ (for $n \ge 3$)
 2. **Pick an operator** uniformly from that shape's pool.
 3. **Fill the children:**
-   - **`Arity(k)`:** split `left = n - 1` across `k` children from left to
-     right. With `remaining` children still to size after the current one,
-     pick size `j` with weight `counts[j] * comps[remaining][left - j]`, then
+   - **`Arity(k)`:** split $\text{left} = n - 1$ across $k$ children from left to
+     right. With $r$ children still to size after the current one, pick size $j$
+     with weight $\text{counts}[j] \cdot \text{comps}[r][\text{left} - j]$, then
      recurse. The last child takes whatever remains.
-   - **`Binder`:** sample a `(body, var)` pair for body size `m = n - 2` using
+   - **`Binder`:** sample a `(body, var)` pair for body size $m = n - 2$ using
      rejection:
-     1. Draw a candidate `body` uniformly at size `m` via `gen_sized(rng, m)`.
-     2. Accept with probability `|free(body)| / |vars|`; otherwise retry.
-     3. Pick `var` uniformly from `free(body)`.
+     1. Draw a candidate `body` uniformly at size $m$ via `gen_sized(rng, m)`.
+     2. Accept with probability $|\text{free}(\text{body})| / |\text{vars}|$; otherwise retry.
+     3. Pick `var` uniformly from $\text{free}(\text{body})$.
 
 ### Why binder rejection sampling is exact (and always terminates)
 
-Multiply the three probabilities for any valid pair `(body, var)`:
+Multiply the three probabilities for any valid pair $(\text{body}, \text{var})$:
 
-```text
-Pr(propose body) · Pr(accept body) · Pr(pick var)
-  = (1 / counts[m]) · (|free(body)| / |vars|) · (1 / |free(body)|)
-  = 1 / (counts[m] · |vars|)
-```
+$$
+\Pr(\text{propose body}) \cdot \Pr(\text{accept body}) \cdot \Pr(\text{pick var})
+= \frac{1}{\text{counts}[m]} \cdot \frac{|\text{free}(\text{body})|}{|\text{vars}|} \cdot \frac{1}{|\text{free}(\text{body})|}
+= \frac{1}{\text{counts}[m] \cdot |\text{vars}|}
+$$
 
-`|free(body)|` cancels completely! Every valid `(body, var)` pair has the exact
-same probability, so conditioning on acceptance is **strictly uniform**.
+$|\text{free}(\text{body})|$ cancels completely! Every valid `(body, var)` pair
+has the exact same probability, so conditioning on acceptance is **strictly
+uniform**.
 
-Each proposal succeeds with probability `fv_totals[m] / (|vars| · counts[m])`.
-Because `Shape::Binder` only gets positive weight at size `n` when
-`fv_totals[n - 2] > 0`, the loop is never entered unless at least one valid
-body exists.
+Each proposal succeeds with probability
+$\text{fv\_totals}[m] / (|\text{vars}| \cdot \text{counts}[m])$. Because
+`Shape::Binder` only gets positive weight at size $n$ when
+$\text{fv\_totals}[n - 2] > 0$, the loop is never entered unless at least one
+valid body exists.
 
 ---
 

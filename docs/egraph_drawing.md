@@ -60,12 +60,13 @@ To draw one term of exact size `s` from canonical e-class `c` (`WholeDrawer::dra
      `suffix[i]` = ways children `i..k` can sum to a given size (for binary
      nodes, `suffix[1]` is just the second child's histogram directly — no
      allocation needed).
-   - Walk children `i = 0..k - 1` from left to right. At child `i`, every size
-     `s_i` where both `child_hist[i][s_i] > 0` and
-     `suffix[i + 1][remaining - s_i] > 0` is a valid split with local weight
-     `child_hist[i][s_i] * suffix[i + 1][remaining - s_i]`. `Weigher` picks
-     `s_i`, we recurse to draw child `i` at size `s_i`, and subtract `s_i` from
-     `remaining`.
+   - Walk children $i = 0, \dots, k - 2$ from left to right. At child $i$, every
+     size $s_i$ where both $\text{child\_hist}[i][s_i] > 0$ and
+     $\text{suffix}[i + 1][\text{remaining} - s_i] > 0$ is a valid split with
+     local weight
+     $\text{child\_hist}[i][s_i] \cdot \text{suffix}[i + 1][\text{remaining} - s_i]$.
+     `Weigher` picks $s_i$, we recurse to draw child $i$ at size $s_i$, and
+     subtract $s_i$ from `remaining`.
    - The last child gets whatever `remaining` size is left.
 4. **Assemble** the `RecExpr<OriginLang<L>>` node from the drawn children.
 
@@ -123,19 +124,23 @@ It is the product of two numbers:
    not-yet-drawn right siblings of all our ancestors) can be completed once we
    return from this subtree.
 
-```text
-total capacity of `choice` at this trie prefix = local_count * rest_total
-remaining unsampled capacity                   = (local_count * rest_total) - cursor.used(choice.key)
-```
+$$
+\begin{aligned}
+\text{total capacity}(\text{choice}) &= \text{local\_count} \cdot \text{rest\_total} \\
+\text{remaining capacity}(\text{choice}) &= \text{local\_count} \cdot \text{rest\_total} - \text{used}(\text{choice.key})
+\end{aligned}
+$$
 
 Let's trace how `rest_total` updates as we recurse:
-- At the **root**, there is no outer tree left to finish, so `rest_total = 1`.
-- When drawing **child `i`** of a multi-child node after picking its size `s_i`:
-  the remaining right siblings `i+1..k` have `rest_count = suffix[i+1][remaining - s_i]`
-  ways to be filled. So child `i` receives:
-  ```text
-  child_rest = rest_count * active_rest
-  ```
+- At the **root**, there is no outer tree left to finish, so $\text{rest\_total} = 1$.
+- When drawing **child $i$** of a multi-child node after picking its size $s_i$:
+  the remaining right siblings $i+1 \dots k$ have
+  $\text{rest\_count} = \text{suffix}[i+1][\text{remaining} - s_i]$ ways to be
+  filled. So child $i$ receives:
+
+  $$
+  \text{child\_rest} = \text{rest\_count} \cdot \text{active\_rest}
+  $$
 - When drawing the **last child**, no right siblings remain, so it simply
   inherits `active_rest`.
 

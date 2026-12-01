@@ -42,10 +42,12 @@ enum State {
 
 These two states map directly onto our precomputed histograms:
 
-```text
-histogram(c, Novel)          = novel[c]
-histogram(c, SharedWith(pc)) = joint[(c, pc)]
-```
+$$
+\begin{aligned}
+\text{histogram}(c, \text{Novel}) &= \text{novel}[c] \\
+\text{histogram}(c, \text{SharedWith}(pc)) &= \text{joint}[(c, pc)]
+\end{aligned}
+$$
 
 Notice there is **no "unconstrained / anything goes" state**. Every child is
 assigned either `Novel` or one specific `SharedWith(pc)`. Because every
@@ -189,39 +191,42 @@ Let's trace both counting and drawing at `root = R`, `s = 3`:
 
 ## 4. Why it is exact (correctness sketch)
 
-We prove two properties jointly by induction on size `s`:
+We prove two properties jointly by induction on size $s$:
 
-- **(Shared)** If `joint(c, pc, s) > 0`, `construct(c, s, SharedWith(pc))`
-  returns a size-`s` term `t` with `prev.lookup(t) = Some(pc)`.
-- **(Novel)** If `novel(c, s) > 0`, `construct(c, s, Novel)` returns a
-  size-`s` term `t` with `prev.lookup(t) = None`.
+- **(Shared)** If $\text{joint}(c, pc, s) > 0$, `construct(c, s, SharedWith(pc))`
+  returns a size-$s$ term $t$ with $\text{prev.lookup}(t) = \text{Some}(pc)$.
+- **(Novel)** If $\text{novel}(c, s) > 0$, `construct(c, s, Novel)` returns a
+  size-$s$ term $t$ with $\text{prev.lookup}(t) = \text{None}$.
 
-**Base case (`s = 1`, leaves):**
-- **(Shared):** `shared_branches` picks a leaf `n` with a match `m.prev_class == pc`,
-  meaning `prev.lookup(n) = Some(pc)`.
-- **(Novel):** `novel_branches` picks a leaf `n` whose empty profile `[]`
-  completes no match, meaning `prev.lookup(n) = None`.
+**Base case ($s = 1$, leaves):**
+- **(Shared):** `shared_branches` picks a leaf $n$ with a match
+  $m.\text{prev\_class} = pc$, meaning $\text{prev.lookup}(n) = \text{Some}(pc)$.
+- **(Novel):** `novel_branches` picks a leaf $n$ whose empty profile `[]`
+  completes no match, meaning $\text{prev.lookup}(n) = \text{None}$.
 
-**Inductive step (`s > 1`):**
-- **(Shared):** `shared_branches` picks `(n, m)` with `m.prev_class == pc` and
-  child sizes `s_i < s` summing to `s - 1`. By IH (Shared), each child `t_i`
-  satisfies `prev.lookup(t_i) = Some(m.prev_children[i])`, so
-  `prev.lookup(n(t_1, ..., t_k)) = Some(pc)`.
-- **(Novel):** Suppose for contradiction that `t = n(t_1, ..., t_k)` had
-  `prev.lookup(t) = Some(P)`. Then `prev` contains a node `n(q_1, ..., q_k)` in
-  `P` with `prev.lookup(t_i) = Some(q_i)` for every `i`.
+**Inductive step ($s > 1$):**
+- **(Shared):** `shared_branches` picks $(n, m)$ with
+  $m.\text{prev\_class} = pc$ and child sizes $s_i < s$ summing to $s - 1$.
+  By IH (Shared), each child $t_i$ satisfies
+  $\text{prev.lookup}(t_i) = \text{Some}(m.\text{prev\_children}[i])$, so
+  $\text{prev.lookup}(n(t_1, \dots, t_k)) = \text{Some}(pc)$.
+- **(Novel):** Suppose for contradiction that $t = n(t_1, \dots, t_k)$ had
+  $\text{prev.lookup}(t) = \text{Some}(P)$. Then `prev` contains a node
+  $n(q_1, \dots, q_k)$ in $P$ with $\text{prev.lookup}(t_i) = \text{Some}(q_i)$
+  for every $i$.
   - No child slot could have been `Novel` (IH (Novel) would give
-    `prev.lookup(t_i) = None`).
-  - So every slot must be `SharedWith(pc_i)`, and IH (Shared) forces `pc_i = q_i`.
-  - Because `t` fits the root budgets, `enumerate_matches` is complete and
+    $\text{prev.lookup}(t_i) = \text{None}$).
+  - So every slot must be `SharedWith(pc_i)`, and IH (Shared) forces $pc_i = q_i$.
+  - Because $t$ fits the root budgets, `enumerate_matches` is complete and
     recorded `{ prev_class: P, prev_children: [q_1, ..., q_k] }`.
   - Therefore `completes_some_match` would have rejected this profile —
     contradiction.
 
-**No double-counting:** Because `prev.lookup(t_i)` is unique for each child
-`t_i`, every concrete term `n(t_1, ..., t_k)` fits **at most one** `(idx, profile)`
-branch. Thus `novel_branches` partitions all novel terms of `(c, s)` with zero
-overlap, so `sum(branch.count) == novel(c, s)` and every term has a unique
+**No double-counting:** Because $\text{prev.lookup}(t_i)$ is unique for each
+child $t_i$, every concrete term $n(t_1, \dots, t_k)$ fits **at most one**
+`(idx, profile)` branch. Thus `novel_branches` partitions all novel terms of
+$(c, s)$ with zero overlap, so
+$\sum_{b} b.\text{count} = \text{novel}(c, s)$ and every term has a unique
 pre-order path in `SampledTrie`.
 
 ---
