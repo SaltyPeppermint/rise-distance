@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Generator, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 CPU_DIR = Path("/sys/devices/system/cpu")
 CGROUP_DIR = Path("/sys/fs/cgroup")
@@ -137,7 +137,7 @@ def isolated_cpus(*, sequential: bool = False) -> Generator[tuple[int, list[int]
     freq_mhz = round(freq_khz / 1000)
 
     # Apply/restore order: driver mode first (resets cpufreq policies), then SMT/boost.
-    global_writes: list[tuple[Path, str]] = []
+    global_writes = []
     if (pstate := _pstate_status_path()) is not None and _read_sysfs(pstate) in (
         "active",
         "guided",
@@ -255,7 +255,7 @@ def _run_wrapped(env_file: Path, *, sequential: bool, cmd: Sequence[str]) -> int
     if uid is None or gid is None:
         sys.exit("error: SUDO_UID/SUDO_GID not set")
 
-    def _handle_stop(signum: int, _frame: Any) -> None:
+    def _handle_stop(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, _handle_stop)

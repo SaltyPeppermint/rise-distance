@@ -4,7 +4,6 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import polars as pl
 
@@ -86,7 +85,7 @@ def _settings(config: dict) -> dict[str, str]:
     }
 
 
-def _matches(directory: Path, config: dict, where: Mapping[str, Any]) -> bool:
+def _matches(directory: Path, config: dict, where: Mapping[str, object]) -> bool:
     """Whether `config` matches every `where` value (list/tuple allows any entry)."""
     for key, allowed in where.items():
         if key not in config:
@@ -97,7 +96,7 @@ def _matches(directory: Path, config: dict, where: Mapping[str, Any]) -> bool:
 
 
 def _resolve_runs(
-    patterns: Sequence[str], folder: str, problem_lang: str, where: Mapping[str, Any]
+    patterns: Sequence[str], folder: str, problem_lang: str, where: Mapping[str, object]
 ) -> tuple[list[Run], list[str], list[str], list[str]]:
     """Resolve completed run folders under `data/<folder>`, filtered by `where`."""
     directories = (
@@ -193,7 +192,7 @@ def load_comparisons(
     patterns: Sequence[str],
     experiment: str,
     language: str,
-    where: Mapping[str, Any] | None = None,
+    where: Mapping[str, object] | None = None,
 ) -> tuple[list[Run], list[str], pl.DataFrame, dict]:
     """Load and stack selected runs under `data/<experiment>/<language>/guided_search`
     with unguided and brute-force baselines."""
@@ -590,7 +589,7 @@ def egraph_density(
     labels = {
         i: f"{_fmt_density(edges[i])}–{_fmt_density(edges[i + 1])}" for i in range(len(edges) - 1)
     }
-    bin_expr: pl.Expr = pl.lit(len(cuts))
+    bin_expr = pl.lit(len(cuts))
     for i in range(len(cuts) - 1, -1, -1):
         bin_expr = pl.when(pl.col("root_density") <= cuts[i]).then(pl.lit(i)).otherwise(bin_expr)
 

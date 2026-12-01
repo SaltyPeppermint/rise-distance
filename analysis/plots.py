@@ -361,32 +361,29 @@ def _pairwise_matrix(
 
 def pairwise_solved(diff: pl.DataFrame, meta: dict) -> alt.HConcatChart:
     """Pairwise solved differences next to combined solved counts, in strategy blocks."""
-    return (
-        alt.hconcat(
-            _pairwise_matrix(
-                diff,
-                meta,
-                field="only_row",
-                scheme="blues",
-                legend_title="pairs won",
-                title="rows solve, columns do not",
-                share_field="share_only_row",
-            ),
-            _pairwise_matrix(
-                diff,
-                meta,
-                field="combined",
-                scheme="reds",
-                legend_title="pairs solved",
-                title="combined: either row or column solves",
-                share_field="share_combined",
-                lower_triangle=True,
-            ),
-            spacing=24,
-        )
-        .resolve_scale(color="independent")
-        .properties(title=_title("Pairwise solved", meta, pooled=False))
-    )
+    return alt.hconcat(
+        _pairwise_matrix(
+            diff,
+            meta,
+            field="only_row",
+            scheme="blues",
+            legend_title="pairs won",
+            title="rows solve, columns do not",
+            share_field="share_only_row",
+        ),
+        _pairwise_matrix(
+            diff,
+            meta,
+            field="combined",
+            scheme="reds",
+            legend_title="pairs solved",
+            title="combined: either row or column solves",
+            share_field="share_combined",
+            lower_triangle=True,
+        ),
+        spacing=24,
+        resolve=alt.Resolve(scale=alt.ScaleResolveMap(color="independent")),
+    ).properties(title=_title("Pairwise solved", meta, pooled=False))
 
 
 def _measure_panel(
@@ -575,8 +572,9 @@ def egraph_density(
             height=CELL_HEIGHT + 30,
         )
     )
-    return (
-        alt.hconcat(rates_panel, paired_panel, spacing=24)
-        .resolve_scale(color="independent")
-        .properties(title=_title("Success by root e-graph density", meta))
-    )
+    return alt.hconcat(
+        rates_panel,
+        paired_panel,
+        spacing=24,
+        resolve=alt.Resolve(scale=alt.ScaleResolveMap(color="independent")),
+    ).properties(title=_title("Success by root e-graph density", meta))

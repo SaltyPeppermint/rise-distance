@@ -161,8 +161,8 @@ def config_key(args: SearchArgs) -> str:
 
 def existing_runs(base: Path) -> tuple[set[str], dict[str, Path]]:
     """Index existing folders in `base` by config key into completed keys and aborted paths."""
-    completed: set[str] = set()
-    aborted: dict[str, Path] = {}
+    completed = set()
+    aborted = {}
     if not base.is_dir():
         return completed, aborted
     for run_dir in sorted(base.iterdir(), key=run_number):
@@ -236,7 +236,7 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
             for budget, values in itertools.product(BUDGETS, itertools.product(*GRID.values()))
         ]
         completed, aborted = existing_runs(output_base)
-        runs: list[SearchArgs] = []
+        runs = []
         skipped = resumed = created = 0
         for args in desired:
             key = config_key(args)
@@ -262,7 +262,7 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
 
 async def run_languages(slots: PrioritySemaphore, languages: list[str]) -> int:
     """Run `experiment` for each language in order, continuing past per-language failures."""
-    failed: list[str] = []
+    failed = []
     for language in dict.fromkeys(languages):
         if len(languages) > 1:
             print(f"\n=== Language: {language} ===", file=sys.stderr)

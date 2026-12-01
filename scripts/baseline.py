@@ -4,6 +4,7 @@ Reuses an existing matching baseline in `output`, or raises `BaselineMismatch`.
 """
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import polars as pl
@@ -32,7 +33,7 @@ class BaselineArgs(ReplayArgs):
 
 async def run_unguided_pair(
     args: BaselineArgs, base_flags: list[str], limit: PrioritySlot, pair: Pair
-) -> dict:
+) -> dict[str, object]:
     """Run the unguided baseline for a single pair."""
     cmd = [
         str(ATTEMPT_BIN),
@@ -59,7 +60,7 @@ async def run_unguided_pair(
     }
 
 
-def check_baseline(directory: Path, expected: dict, pairs: list[Pair]) -> None:
+def check_baseline(directory: Path, expected: Mapping[str, object], pairs: list[Pair]) -> None:
     """Verify `directory` has a finished baseline matching `expected` and covering `pairs`,
     or raise `BaselineMismatch`."""
     if not (directory / "config.json").is_file():
@@ -110,5 +111,5 @@ async def compute_baseline(args: BaselineArgs, limit: PrioritySlot) -> str:
     config = {**args.model_dump(), "baseline_key": args.baseline_key()}
     (out / "config.json").write_text(json.dumps(config, indent=2, default=str))
 
-    reached = sum(row["unguided_success"] for row in rows)
+    reached = sum(bool(row["unguided_success"]) for row in rows)
     return f"Unguided reached {reached}/{len(rows)} pair(s). Wrote {out}"

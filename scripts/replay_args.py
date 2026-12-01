@@ -71,7 +71,7 @@ class ReplayArgs(BaseModel):
         """Flags shared by every `attempt` process."""
         return cli_flags(language=language, **self.limits)
 
-    def baseline_key(self) -> dict:
+    def baseline_key(self) -> dict[str, int | float | None]:
         """Everything a baseline row depends on besides its pair.
 
         Two runs with the same key can share a baseline.

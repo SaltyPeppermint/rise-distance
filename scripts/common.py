@@ -80,7 +80,7 @@ def cli_flags(**values: object) -> list[str]:
 
     `True` becomes a bare `--flag`, and `False` and `None` are dropped.
     """
-    flags: list[str] = []
+    flags = []
 
     for key, value in values.items():
         flag = key.replace("_", "-")
@@ -135,7 +135,7 @@ class PrioritySemaphore:
             raise ValueError("cpus must be non-empty")
         self.cpus = tuple(cpus)
         self.cgroup = cgroup
-        self._free: deque[int] = deque(self.cpus)
+        self._free = deque(self.cpus)
         # A cancelled waiter stays in the heap until `release` skips it.
         self._waiters: list[tuple[int, int, asyncio.Future[int]]] = []
         self._arrivals = 0
@@ -188,13 +188,13 @@ class PrioritySlot:
             self.semaphore.release(cpu)
 
 
-async def fan_out(
-    fn: Callable[[Any], Coroutine[Any, Any, Any]],
-    items: Sequence[Any],
+async def fan_out[T, R](
+    fn: Callable[[T], Coroutine[object, None, R | None]],
+    items: Sequence[T],
     desc: str,
     unit: str = "job",
     leave: bool = True,
-) -> list:
+) -> list[R]:
     """Run `fn` over all `items` at once, dropping the ones that returned None.
 
     Only the subprocesses are limited, through `run_json_subprocess`'s `limit`.
@@ -356,7 +356,7 @@ class AttemptResult:
     wall_time: float
 
 
-def failure_summary(stop_reason: str) -> dict[str, Any]:
+def failure_summary(stop_reason: str) -> dict[str, bool | str | None]:
     """Return a failed `AttemptSummary` row with `None` fields for a non-reporting child."""
     empty = dict.fromkeys(ATTEMPT_DTYPES)
     panic = stop_reason == "binary_panic"

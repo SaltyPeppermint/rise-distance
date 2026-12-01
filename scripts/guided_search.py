@@ -180,7 +180,7 @@ class Guide:
     expr: str
     origins: tuple[int, ...]
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> dict[str, str | list[int]]:
         return {"expr": self.expr, "origins": list(self.origins)}
 
 
@@ -220,7 +220,7 @@ class Expansion:
         "budget_exhausted",
         "arg_too_long",
     ]
-    meta: dict
+    meta: dict[str, object]
     wall_time: float
     tries: Tries = field(default_factory=Tries)
 
@@ -680,7 +680,7 @@ async def search_pair(
 # ---------
 
 
-def summarize_pair(args: SearchArgs, trace: PairTrace) -> dict:
+def summarize_pair(args: SearchArgs, trace: PairTrace) -> dict[str, object]:
     """Collapse one search into a single guided-workflow row."""
     attempts = trace.attempts
     successes = [attempt for attempt in attempts if attempt["reached"]]
