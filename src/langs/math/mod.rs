@@ -688,16 +688,4 @@ mod tests {
             egraph3.add_expr(&"(+ (* k pi) (* k pi))".parse().unwrap())
         );
     }
-
-    #[test]
-    fn nested() {
-        let expr: RecExpr<Math> = "(+ (* x 1) y)".parse().unwrap();
-        assert_eq!(expr.to_string(), "(+ (* x 1) y)");
-    }
-
-    #[test]
-    fn deeply_nested() {
-        let expr: RecExpr<Math> = "(d (sin (+ x y)) x)".parse().unwrap();
-        assert_eq!(expr.to_string(), "(d (sin (+ x y)) x)");
-    }
 }

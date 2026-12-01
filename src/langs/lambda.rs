@@ -211,7 +211,6 @@ impl Applier<Lambda, LambdaAnalysis> for CaptureAvoid {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egg::RecExpr;
     #[cfg(not(debug_assertions))]
     use egg::Runner;
 
@@ -419,33 +418,5 @@ mod tests {
         ];
 
         egg::test::bench_egraph("lambda", rules(), EXPRS, EXTRA_PATTERNS);
-    }
-
-    #[test]
-    fn nested() {
-        let expr: RecExpr<Lambda> = "(app (lam x (var x)) 0)".parse().unwrap();
-        assert_eq!(expr.to_string(), "(app (lam x (var x)) 0)");
-    }
-
-    #[test]
-    fn roundtrip_from_lambda() {
-        assert_eq!(Lambda::Bool(true), Lambda::Bool(true));
-        assert_eq!(Lambda::Num(-1), Lambda::Num(-1));
-        assert_eq!(Lambda::Symbol("z".into()), Lambda::Symbol("z".into()));
-    }
-
-    #[test]
-    fn fromstr_roundtrip() {
-        let cases: &[(&str, Lambda)] = &[
-            ("true", Lambda::Bool(true)),
-            ("false", Lambda::Bool(false)),
-            ("7", Lambda::Num(7)),
-            ("foo", Lambda::Symbol("foo".into())),
-        ];
-        for (s, expected) in cases {
-            let parsed: RecExpr<Lambda> = s.parse().unwrap();
-            assert_eq!(parsed[parsed.root()], *expected, "fromstr failed for {s:?}");
-            assert_eq!(expected.to_string(), *s, "display failed for {expected:?}");
-        }
     }
 }

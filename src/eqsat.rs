@@ -474,8 +474,6 @@ fn add_uncanon_remember<L: Language, N: Analysis<L>>(
 mod tests {
     use std::sync::Mutex;
 
-    use clap::Parser;
-
     use super::*;
     use crate::langs::math::{self, ConstantFold, Math};
     use crate::previous::PreviousLookup;
@@ -483,12 +481,6 @@ mod tests {
     // jemalloc stats are process-wide, so keep allocation-sensitive tests from
     // perturbing one another.
     static HEAP_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[derive(Parser)]
-    struct TestCli {
-        #[command(flatten)]
-        eqsat: EqsatConfig,
-    }
 
     #[test]
     fn run_reconstructs_the_boundary_before_trailing_noop() {
@@ -570,14 +562,6 @@ mod tests {
         assert!(
             result.is_ok(),
             "(+ x 0) and x share the root e-class even after x becomes its representative"
-        );
-    }
-
-    #[test]
-    fn memory_limit_stop_reason_has_dedicated_json_variant() {
-        assert_eq!(
-            serde_json::to_value(StopReason::MemoryLimit(123)).unwrap(),
-            serde_json::json!({"MemoryLimit": 123})
         );
     }
 

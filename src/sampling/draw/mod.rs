@@ -333,22 +333,6 @@ pub(super) mod test_helpers {
     use crate::eqsat::EqsatResult;
     use crate::langs::math::{self, Math};
 
-    /// Build `Add([a1 == a2, b1 == b2 == b3])` (6 distinct terms of size 3).
-    pub(super) fn ab_add_graph() -> (EGraph<Math, ()>, Id) {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let a1 = graph.add(math::sym("a1"));
-        let a2 = graph.add(math::sym("a2"));
-        graph.union(a1, a2);
-        let b1 = graph.add(math::sym("b1"));
-        let b2 = graph.add(math::sym("b2"));
-        let b3 = graph.add(math::sym("b3"));
-        graph.union(b1, b2);
-        graph.union(b1, b3);
-        let root = graph.add(Math::Add([a1, b1]));
-        graph.rebuild();
-        (graph, root)
-    }
-
     /// Build an [`EqsatResult`] by recording the boundary after `build_prev`
     /// and then applying `mutate_curr` before rebuilding.
     pub(super) fn eqsat_result_from_boundary<L: Language, S>(

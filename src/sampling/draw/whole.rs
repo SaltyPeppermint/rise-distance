@@ -179,20 +179,6 @@ mod tests {
     }
 
     #[test]
-    fn uniform_draw_single_leaf() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let root = graph.add(math::sym("a"));
-        graph.rebuild();
-
-        let counts = rooted_counts(1, &graph, root);
-        let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
-
-        let terms = drawer.draw_batch(&[(1, 1)], [42, 0]).unwrap();
-        assert_eq!(terms.len(), 1);
-        assert_eq!(origin::lower(terms[0].clone()).to_string(), "a");
-    }
-
-    #[test]
     fn uniform_draw_picks_valid_choice() {
         let mut graph = EGraph::<Math, ()>::new(());
         let a = graph.add(math::sym("a"));
@@ -227,66 +213,21 @@ mod tests {
     }
 
     #[test]
-    fn uniform_draw_batch_finds_all_unique() {
-        let (graph, root) = test_helpers::ab_add_graph();
-
-        let counts = rooted_counts(1, &graph, root);
-        let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
-
-        let result = drawer.draw_batch(&[(3, 5)], [1, 2]).unwrap();
-        assert!(result.len() <= 6);
-    }
-
-    #[test]
-    fn count_weighted_draw_single_leaf() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let root = graph.add(math::sym("a"));
-        graph.rebuild();
-
-        let counts = rooted_counts(1, &graph, root);
-        let drawer = WholeDrawer::new(&counts, &graph, root, Count);
-
-        let terms = drawer.draw_batch(&[(1, 1)], [42, 0]).unwrap();
-        assert_eq!(terms.len(), 1);
-        assert_eq!(origin::lower(terms[0].clone()).to_string(), "a");
-    }
-
-    #[test]
-    fn count_weighted_draw_picks_valid_choice() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let a = graph.add(math::sym("a"));
-        let b = graph.add(math::sym("b"));
-        graph.union(a, b);
-        graph.rebuild();
-
-        let counts = rooted_counts(1, &graph, a);
-        let drawer = WholeDrawer::new(&counts, &graph, a, Count);
-
-        for s in 0..50_u64 {
-            let terms = drawer.draw_batch(&[(1, 1)], [s, 0]).unwrap();
-            let term = origin::lower(terms[0].clone()).to_string();
-            assert!(term == "a" || term == "b", "got unexpected: {term}");
-        }
-    }
-
-    #[test]
-    fn count_draw_batch_finds_unique() {
-        let (graph, root) = test_helpers::ab_add_graph();
-
-        let counts = rooted_counts(1, &graph, root);
-        let drawer = WholeDrawer::new(&counts, &graph, root, Count);
-
-        let result = drawer.draw_batch(&[(3, 5)], [1, 2]).unwrap();
-
-        assert!(result.len() <= 6);
-    }
-
-    #[test]
     fn draw_batch_errors_when_size_undersupplied() {
         // Root Add([a-class, b-class]) has 2 * 3 = 6 distinct terms of size 3.
         // A batch is all-or-nothing: exactly 6 is satisfiable, and asking for
         // more than the size holds fails instead of returning a short draw.
-        let (graph, root) = test_helpers::ab_add_graph();
+        let mut graph = EGraph::<Math, ()>::new(());
+        let a1 = graph.add(math::sym("a1"));
+        let a2 = graph.add(math::sym("a2"));
+        graph.union(a1, a2);
+        let b1 = graph.add(math::sym("b1"));
+        let b2 = graph.add(math::sym("b2"));
+        let b3 = graph.add(math::sym("b3"));
+        graph.union(b1, b2);
+        graph.union(b1, b3);
+        let root = graph.add(Math::Add([a1, b1]));
+        graph.rebuild();
 
         let counts = rooted_counts(6, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);

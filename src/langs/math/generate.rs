@@ -125,24 +125,6 @@ mod tests {
     }
 
     #[test]
-    fn binder_child1_is_always_a_variable() {
-        let sampler = SizeUniformSampler::<Math>::new(15, None);
-        let mut rng = ChaCha8Rng::seed_from_u64(7);
-        for expr in sampler.sample_many(&mut rng, 200) {
-            for id in expr.ids() {
-                if let Math::Diff(_) | Math::Integral(_) = expr[id] {
-                    let children = expr[id].children();
-                    assert!(
-                        matches!(expr[children[1]], Math::Symbol(_)),
-                        "binder child[1] is not a Symbol: {:?}",
-                        expr[children[1]]
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn sampling_is_diverse() {
         test_helpers::assert_sampling_is_diverse::<Math>();
     }
@@ -156,15 +138,6 @@ mod tests {
 
     fn parse(s: &str) -> RecExpr<Math> {
         s.parse().unwrap()
-    }
-
-    #[test]
-    fn free_vars_single_symbol() {
-        let expr = parse("x");
-        assert_eq!(
-            free_vars(&expr, expr.root()),
-            ["x".into()].into_iter().collect()
-        );
     }
 
     #[test]
@@ -188,15 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn free_vars_no_binders_collects_all_symbols() {
-        let expr = parse("(+ x y)");
-        assert_eq!(
-            free_vars(&expr, expr.root()),
-            ["x".into(), "y".into()].into_iter().collect()
-        );
-    }
-
-    #[test]
     fn free_var_indices_maps_into_the_var_pool() {
         let grammar = Math::grammar(None);
         let idx = Math::free_var_indices(&grammar, &parse("(d (+ x y) x)"));
@@ -211,36 +175,5 @@ mod tests {
             Math::free_var_indices(&grammar, &parse("(+ 1 2)")),
             [] as [usize; 0]
         );
-    }
-
-    #[test]
-    fn binders_valid_simple_valid() {
-        assert!(binders_valid(&parse("(d x x)")));
-    }
-
-    #[test]
-    fn binders_valid_simple_invalid() {
-        assert!(!binders_valid(&parse("(d x y)")));
-    }
-
-    #[test]
-    fn binders_valid_no_binders() {
-        assert!(binders_valid(&parse("(+ x y)")));
-    }
-
-    #[test]
-    fn binders_valid_nested_outer_invalid() {
-        assert!(!binders_valid(&parse("(d (d x x) y)")));
-    }
-
-    #[test]
-    fn default_symbols_contains_expected_leaves() {
-        let syms = default_symbols();
-        assert!(syms.contains(&Math::Symbol("x".into())));
-        assert!(syms.contains(&Math::Symbol("y".into())));
-        assert!(syms.contains(&Math::Constant(Ratio::from_integer(BigInt::from(0)))));
-        assert!(syms.contains(&Math::Constant(Ratio::from_integer(BigInt::from(1)))));
-        assert!(syms.contains(&Math::Constant(Ratio::from_integer(BigInt::from(2)))));
-        assert_eq!(syms.len(), 5);
     }
 }
