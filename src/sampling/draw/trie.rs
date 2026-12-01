@@ -12,7 +12,7 @@ impl TrieNodeId {
 }
 
 /// Mutable cursor threading the trie and RNG through one pre-order draw.
-pub(crate) struct DrawCursor<'a> {
+pub struct DrawCursor<'a> {
     sampled: &'a mut SampledTrie,
     node: TrieNodeId,
     pub(crate) rng: &'a mut ChaCha8Rng,

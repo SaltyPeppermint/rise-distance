@@ -4,50 +4,92 @@ use num_bigint::BigUint;
 use crate::analysis::semilattice::SemiLatticeAnalysis;
 use crate::utils::{HashMap, UniqueQueue};
 
-/// Precomputed minimum extraction sizes for every canonical e-class.
-#[derive(Debug, Clone)]
-pub(super) struct MinSizes {
-    min_sizes: HashMap<Id, usize>,
+/// Run a single bottom-up `AstSize` analysis over `egraph` to compute the
+/// minimum extraction size for every canonical e-class.
+pub(super) fn min_sizes<L: Language, N: Analysis<L>>(egraph: &EGraph<L, N>) -> HashMap<Id, usize> {
+    assert!(egraph.clean);
+    let mut min_sizes = HashMap::default();
+    AstSize.one_shot_analysis(egraph, &mut min_sizes);
+    min_sizes
 }
 
-impl MinSizes {
-    /// Run a single bottom-up `AstSize` analysis over `egraph`.
-    pub(super) fn new<L: Language, N: Analysis<L>>(egraph: &EGraph<L, N>) -> Self {
-        assert!(egraph.clean);
-        let mut min_sizes = HashMap::default();
-        AstSize.one_shot_analysis(egraph, &mut min_sizes);
-        Self { min_sizes }
-    }
+/// Per-cap scan state for [`search_min_size`].
+pub(super) trait SizeScan {
+    type Pruned;
+    type Output;
 
-    #[must_use]
-    pub(super) fn get(&self, id: Id) -> usize {
-        self.min_sizes[&id]
-    }
+    /// Advance by one size layer and return the count of target terms at `size`
+    /// for `budgets.root()`.
+    fn step(&mut self, budgets: &RootBudgets<'_>, size: usize) -> Option<BigUint>;
 
-    /// Compute canonical class budgets for `root` and `limit`, reusing these minima.
-    pub(super) fn budgets_for<L: Language, N: Analysis<L>>(
-        &self,
-        egraph: &EGraph<L, N>,
-        root: Id,
-        limit: usize,
-    ) -> RootBudgets<'_> {
-        assert!(egraph.clean);
-        let root = egraph.find(root);
-        let budgets = class_budgets(egraph, root, limit, &self.min_sizes);
-        RootBudgets {
-            budgets,
-            min_sizes: self,
-            root,
-            limit,
+    /// Consume this scan and prune its tables to `final_budgets`.
+    /// Runs after the trial budgets are dropped, before `min_sizes` is dropped.
+    fn prune(self, final_budgets: &RootBudgets<'_>) -> Self::Pruned;
+
+    /// Assemble the final output after all budget tables and `min_sizes` have
+    /// been dropped.
+    fn finish(pruned: Self::Pruned) -> Self::Output;
+}
+
+/// Find the smallest root size that makes at least `min_extractable` target
+/// terms available, growing budgets geometrically from `min_size(root)` using
+/// `initial_step` and clamping to the exact acyclic maximum AST size when no
+/// cycle is reachable from `root`.
+///
+/// Reuses a single `AstSize` pass across cap retries. Returning `None` from
+/// `init_scan` aborts the search early with `Err(BigUint::ZERO)`.
+pub(super) fn search_min_size<L, N, S, Init>(
+    egraph: &EGraph<L, N>,
+    root: Id,
+    initial_step: usize,
+    min_extractable: usize,
+    mut init_scan: Init,
+) -> Result<(usize, S::Output), BigUint>
+where
+    L: Language,
+    N: Analysis<L>,
+    S: SizeScan,
+    Init: FnMut(&RootBudgets<'_>, ReachableSummary) -> Option<S>,
+{
+    assert!(egraph.clean);
+    let root = egraph.find(root);
+    let mins = min_sizes(egraph);
+    let root_min = mins[&root];
+    let summary = reachable_summary(egraph, root);
+    let threshold = BigUint::from(min_extractable);
+    let mut last_term_count = BigUint::ZERO;
+
+    for try_cap in doubling_caps(root_min, summary.max_size, initial_step) {
+        let try_budgets = RootBudgets::new(egraph, root, try_cap, &mins);
+        let Some(mut scan) = init_scan(&try_budgets, summary) else {
+            return Err(BigUint::ZERO);
+        };
+
+        let mut term_count = BigUint::ZERO;
+        for size in 1..=try_budgets.limit() {
+            if let Some(count) = scan.step(&try_budgets, size) {
+                term_count += count;
+                if term_count >= threshold {
+                    drop(try_budgets);
+                    let final_budgets = RootBudgets::new(egraph, root, size, &mins);
+                    let pruned = scan.prune(&final_budgets);
+                    drop(final_budgets);
+                    drop(mins);
+                    return Ok((size, S::finish(pruned)));
+                }
+            }
         }
+        last_term_count = term_count;
     }
+
+    Err(last_term_count)
 }
 
 /// Yield geometrically growing caps starting at `root_min`, clamped to
 /// `max_cap` when finite (`Some(upper)`).
 ///
 /// Yields nothing when `max_cap` is `Some(upper)` with `root_min > upper`.
-pub(super) fn doubling_caps(
+fn doubling_caps(
     root_min: usize,
     max_cap: Option<usize>,
     initial_step: usize,
@@ -136,12 +178,30 @@ pub(super) fn reachable_summary<L: Language, N: Analysis<L>>(
 #[derive(Debug, Clone)]
 pub(super) struct RootBudgets<'a> {
     budgets: HashMap<Id, usize>,
-    min_sizes: &'a MinSizes,
+    min_sizes: &'a HashMap<Id, usize>,
     root: Id,
     limit: usize,
 }
 
-impl RootBudgets<'_> {
+impl<'a> RootBudgets<'a> {
+    /// Compute canonical class budgets for `root` and `limit`, reusing `min_sizes`.
+    pub(super) fn new<L: Language, N: Analysis<L>>(
+        egraph: &EGraph<L, N>,
+        root: Id,
+        limit: usize,
+        min_sizes: &'a HashMap<Id, usize>,
+    ) -> Self {
+        assert!(egraph.clean);
+        let root = egraph.find(root);
+        let budgets = class_budgets(egraph, root, limit, min_sizes);
+        Self {
+            budgets,
+            min_sizes,
+            root,
+            limit,
+        }
+    }
+
     #[must_use]
     pub(super) fn budget(&self, id: Id) -> Option<usize> {
         self.budgets.get(&id).copied()
@@ -149,7 +209,7 @@ impl RootBudgets<'_> {
 
     #[must_use]
     fn min_size(&self, id: Id) -> usize {
-        self.min_sizes.get(id)
+        self.min_sizes[&id]
     }
 
     #[must_use]

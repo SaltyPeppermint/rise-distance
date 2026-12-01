@@ -19,15 +19,15 @@ Doing this naively hits two obstacles:
   extraction.
 
 This layer solves both with **size-layered DP** (`LayerTable`) and **root
-budgets** (`MinSizes` + `RootBudgets`).
+budgets** (`RootBudgets`).
 
 > **Where the code lives:**
 > - [`src/sampling/count/budgets.rs`](../src/sampling/count/budgets.rs) —
->   `MinSizes`, `RootBudgets`, `ReachableSummary`, `doubling_caps`
+>   `min_sizes`, `RootBudgets`, `ReachableSummary`, `SizeScan`, `search_min_size`
 > - [`src/sampling/count/mod.rs`](../src/sampling/count/mod.rs) — generic
 >   `LayerTable` DP kernel
 > - [`src/sampling/count/whole.rs`](../src/sampling/count/whole.rs) —
->   `whole::step` and `whole::count`
+>   `WholeScan` and `whole::count`
 > - [`src/analysis/semilattice/ast_size.rs`](../src/analysis/semilattice/ast_size.rs) —
 >   bottom-up `AstSize` analysis
 
@@ -106,7 +106,7 @@ arity ≥ 3 nodes it actually visits.
 
 ### Order-independent updates
 
-Within layer `s`, `whole::step` evaluates every active class against the
+Within layer `s`, `WholeScan::step` evaluates every active class against the
 already-finalized `1..s - 1` data first, collects the new `(c, count)` pairs,
 and only then inserts them into `data`. Separating evaluation from publication
 keeps results completely independent of hash-map iteration order.
@@ -121,19 +121,20 @@ Counting every class in the e-graph up to `limit` wastes time and memory on
 unreachable classes and oversized subterms. Instead, we scope all work to one
 canonical `root` and size `limit` in two steps:
 
-### Step 1: Minimum sizes (`MinSizes`)
+### Step 1: Minimum sizes (`min_sizes`)
 
-`MinSizes::new(egraph)` runs one bottom-up `AstSize` pass to compute `min(c)`,
+`min_sizes(egraph)` runs one bottom-up `AstSize` pass to compute `min(c)`,
 the smallest AST size extractable from each canonical class `c`.
 
-Because `MinSizes` depends only on the e-graph (not on `limit`), it is computed
-**once** and reused across every cap attempt and final pruning.
+Because `min_sizes` depends only on the e-graph (not on `limit`),
+`search_min_size` computes it **once** and reuses it across every cap attempt
+and final pruning.
 
 ### Step 2: Maximum useful sizes (`RootBudgets`)
 
-`min_sizes.budgets_for(egraph, root, limit)` computes `budget(c)`: the **largest
-subterm size** class `c` can ever occupy inside *any* extraction from `root` of
-size `<= limit`.
+`RootBudgets::new(egraph, root, limit, &mins)` computes `budget(c)`: the
+**largest subterm size** class `c` can ever occupy inside *any* extraction from
+`root` of size `<= limit`.
 
 The intuition is simple: if parent class $p$ has budget $\text{budget}(p)$ and
 an e-node $f(c_1, \dots, c_k)$ in $p$ is used, child $c_i$ gets whatever is
@@ -196,7 +197,7 @@ extraction from `root` can ever query.
 
 ---
 
-## 4. Finding the smallest usable size (`doubling_caps`)
+## 4. Finding the smallest usable size (`search_min_size`)
 
 Usually we don't know the right `limit` in advance — we only know we want the
 **smallest** root size `s` whose cumulative term count reaches
@@ -206,8 +207,9 @@ If we guessed a huge `limit` upfront, `RootBudgets` would admit far too many
 classes and we'd pay peak memory for that large cap even if the answer was
 small.
 
-Instead, `whole::count` (and `NovelTermCount::build`) grows `try_cap`
-**geometrically** from `root_min = min(root)`:
+Instead, both `whole::count` and `NovelTermCount::build` delegate to the shared
+`budgets::search_min_size` driver, which grows `try_cap` **geometrically** from
+`root_min = min(root)`:
 
 1. **Inspect reachability once (`reachable_summary`):** a single iterative DFS
    from `root` computes:
@@ -220,9 +222,10 @@ Instead, `whole::count` (and `NovelTermCount::build`) grows `try_cap`
    clamped to `summary.max_size` when acyclic.
 3. **Scan layer by layer:** for each `try_cap`, compute `try_budgets` and step
    `s = 1..=try_cap` until cumulative `whole(root, s) >= min_extractable`.
-4. **Prune in place:** as soon as size `s` crosses the threshold, tighten the
-   already-computed histograms to `min_sizes.budgets_for(egraph, root, s)` and
-   return `(s, counts)` — no second DP pass is needed.
+4. **Prune in place:** as soon as size `s` crosses the threshold, drop
+   `try_budgets`, tighten the already-computed histograms to
+   `RootBudgets::new(egraph, root, s, &mins)`, drop the budget tables and
+   `mins`, and assemble/return `(s, counts)` — no second DP pass is needed.
 
 If an acyclic root runs out of sizes before reaching `min_extractable`,
 `whole::count` returns `Err(found)` with the exact total number of extractable

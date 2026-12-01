@@ -21,11 +21,11 @@ use std::fmt::Display;
 use std::io::{self, BufReader};
 
 use clap::Parser;
-use egg::{Analysis, FromOp, Iteration, Language, RecExpr, Rewrite};
+use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::{self, AttemptError, EqsatConfig, ReachedRun};
+use rise_distance::eqsat::{self, AttemptError, EqsatConfig, RunStats};
 use rise_distance::langs::{Lang, math, prop};
 use rise_distance::origin::OriginLang;
 
@@ -148,58 +148,35 @@ impl AttemptSummary {
         peak_live_heap: None,
     };
 
-    fn measured(
-        reached: bool,
-        stop_reason: Cow<'static, str>,
-        iterations: &[Iteration<()>],
-        nodes: usize,
-        classes: usize,
-        final_live_heap: u64,
-        peak_live_heap: u64,
-    ) -> Self {
+    fn measured(reached: bool, stop_reason: Cow<'static, str>, stats: &RunStats) -> Self {
         Self {
             reached,
             panic: false,
             stop_reason,
-            iters: Some(iterations.len()),
-            nodes: Some(nodes),
-            classes: Some(classes),
-            total_applied: Some(iterations.iter().flat_map(|i| i.applied.values()).sum()),
-            total_time: Some(iterations.iter().map(|i| i.total_time).sum()),
-            final_live_heap: Some(final_live_heap),
-            peak_live_heap: Some(peak_live_heap),
+            iters: Some(stats.iterations.len()),
+            nodes: Some(stats.nodes),
+            classes: Some(stats.classes),
+            total_applied: Some(
+                stats
+                    .iterations
+                    .iter()
+                    .flat_map(|i| i.applied.values())
+                    .sum(),
+            ),
+            total_time: Some(stats.iterations.iter().map(|i| i.total_time).sum()),
+            final_live_heap: Some(stats.allocated),
+            peak_live_heap: Some(stats.peak_allocated),
         }
     }
 }
 
-impl From<Result<ReachedRun, AttemptError>> for AttemptSummary {
-    fn from(result: Result<ReachedRun, AttemptError>) -> Self {
+impl From<Result<RunStats, AttemptError>> for AttemptSummary {
+    fn from(result: Result<RunStats, AttemptError>) -> Self {
         match result {
-            Ok(run) => Self::measured(
-                true,
-                Cow::Borrowed("goal_found"),
-                &run.iterations,
-                run.nodes,
-                run.classes,
-                run.allocated,
-                run.peak_allocated,
-            ),
-            Err(AttemptError::Unreached {
-                stop_reason,
-                iterations,
-                nodes,
-                classes,
-                final_allocated,
-                peak_allocated,
-            }) => Self::measured(
-                false,
-                Cow::Owned(format!("{stop_reason:?}")),
-                &iterations,
-                nodes,
-                classes,
-                final_allocated,
-                peak_allocated,
-            ),
+            Ok(stats) => Self::measured(true, Cow::Borrowed("goal_found"), &stats),
+            Err(AttemptError::Unreached { stop_reason, stats }) => {
+                Self::measured(false, Cow::Owned(format!("{stop_reason:?}")), &stats)
+            }
             Err(AttemptError::PanicWhileAttempt) => Self::PANIC,
         }
     }

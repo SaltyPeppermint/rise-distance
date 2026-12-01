@@ -1,42 +1,71 @@
 use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 
-use super::budgets::{self, MinSizes, RootBudgets};
+use super::budgets::{self, RootBudgets, SizeScan};
 use super::LayerTable;
 use crate::utils::HashMap;
 
 /// Per-class size histograms keyed by canonical e-class id.
-pub(crate) type ClassHistograms = HashMap<Id, HashMap<usize, BigUint>>;
+pub type ClassHistograms = HashMap<Id, HashMap<usize, BigUint>>;
 
-/// Advance `whole` by one size layer directly over `egraph`.
-pub(super) fn step<L: Language, N: Analysis<L>>(
-    egraph: &EGraph<L, N>,
-    budgets: &RootBudgets<'_>,
-    whole: &mut LayerTable<Id, (Id, usize)>,
-    size: usize,
-) {
-    assert!(egraph.clean);
-    let total = size - 1;
-    let layer = budgets
-        .budgets()
-        .iter()
-        .filter(|&(_, &budget)| size <= budget)
-        .filter_map(|(&id, _)| {
-            let count = egraph[id]
-                .nodes
-                .iter()
-                .enumerate()
-                .filter(|(_, node)| budgets.node_fits(egraph, id, node))
-                .filter_map(|(node_idx, node)| {
-                    debug_assert!(node.children().iter().all(|&c| egraph.find(c) == c));
-                    whole.node_count((id, node_idx), node.children(), total)
-                })
-                .sum::<BigUint>();
-            (count != BigUint::ZERO).then_some((id, count))
-        })
-        .collect::<Vec<_>>();
-    for (id, count) in layer {
-        whole.data.entry(id).or_default().insert(size, count);
+/// Per-cap state for whole-graph size-layered counting.
+pub(super) struct WholeScan<'a, L: Language, N: Analysis<L>> {
+    egraph: &'a EGraph<L, N>,
+    whole: LayerTable<Id, (Id, usize)>,
+}
+
+impl<'a, L: Language, N: Analysis<L>> WholeScan<'a, L, N> {
+    pub(super) fn new(egraph: &'a EGraph<L, N>) -> Self {
+        Self {
+            egraph,
+            whole: LayerTable::new(),
+        }
+    }
+}
+
+impl<L: Language, N: Analysis<L>> SizeScan for WholeScan<'_, L, N> {
+    type Pruned = ClassHistograms;
+    type Output = ClassHistograms;
+
+    fn step(&mut self, budgets: &RootBudgets<'_>, size: usize) -> Option<BigUint> {
+        assert!(self.egraph.clean);
+        let total = size - 1;
+        let layer = budgets
+            .budgets()
+            .iter()
+            .filter(|&(_, &budget)| size <= budget)
+            .filter_map(|(&id, _)| {
+                let count = self.egraph[id]
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| budgets.node_fits(self.egraph, id, node))
+                    .filter_map(|(node_idx, node)| {
+                        debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
+                        self.whole.node_count((id, node_idx), node.children(), total)
+                    })
+                    .sum::<BigUint>();
+                (count != BigUint::ZERO).then_some((id, count))
+            })
+            .collect::<Vec<_>>();
+        for (id, count) in layer {
+            self.whole.data.entry(id).or_default().insert(size, count);
+        }
+        self.whole
+            .data
+            .get(&budgets.root())
+            .and_then(|hist| hist.get(&size))
+            .cloned()
+    }
+
+    fn prune(self, final_budgets: &RootBudgets<'_>) -> Self::Pruned {
+        let mut counts = self.whole.into_data();
+        final_budgets.prune_histograms(&mut counts, |c| c);
+        counts
+    }
+
+    fn finish(pruned: Self::Pruned) -> Self::Output {
+        pruned
     }
 }
 
@@ -59,36 +88,9 @@ pub(crate) fn count<L: Language, N: Analysis<L>>(
     initial_step: usize,
     min_extractable: usize,
 ) -> Result<(usize, ClassHistograms), BigUint> {
-    let root = egraph.find(root);
-    let min_sizes = MinSizes::new(egraph);
-    let root_min = min_sizes.get(root);
-    let summary = budgets::reachable_summary(egraph, root);
-    let threshold = BigUint::from(min_extractable);
-    let mut last_term_count = BigUint::ZERO;
-
-    for try_cap in budgets::doubling_caps(root_min, summary.max_size, initial_step) {
-        let try_budgets = min_sizes.budgets_for(egraph, root, try_cap);
-        let mut whole = LayerTable::new();
-
-        let mut term_count = BigUint::ZERO;
-        for size in 1..=try_budgets.limit() {
-            step(egraph, &try_budgets, &mut whole, size);
-            if let Some(count) = whole.data.get(&root).and_then(|hist| hist.get(&size)) {
-                term_count += count;
-                if term_count >= threshold {
-                    let mut counts = whole.into_data();
-                    drop(try_budgets);
-                    min_sizes
-                        .budgets_for(egraph, root, size)
-                        .prune_histograms(&mut counts, |c| c);
-                    return Ok((size, counts));
-                }
-            }
-        }
-        last_term_count = term_count;
-    }
-
-    Err(last_term_count)
+    budgets::search_min_size(egraph, root, initial_step, min_extractable, |_, _| {
+        Some(WholeScan::new(egraph))
+    })
 }
 
 #[cfg(test)]
@@ -215,12 +217,13 @@ mod tests {
         egraph.rebuild();
 
         let limit = 9;
-        let min_sizes = MinSizes::new(&egraph);
-        let budgets = min_sizes.budgets_for(&egraph, root, limit);
-        let mut whole = LayerTable::new();
+        let min_sizes = budgets::min_sizes(&egraph);
+        let budgets = RootBudgets::new(&egraph, root, limit, &min_sizes);
+        let mut scan = WholeScan::new(&egraph);
         for size in 1..=budgets.limit() {
-            step(&egraph, &budgets, &mut whole, size);
+            scan.step(&budgets, size);
         }
+        let whole = scan.whole;
 
         for &id in budgets.budgets().keys() {
             for (node_idx, node) in egraph[id].nodes.iter().enumerate() {

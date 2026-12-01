@@ -8,7 +8,8 @@ we have four tables scoped to `(root, max_size)`:
 - `cover[c]` — the `prev` classes `pc` that have a nonempty `joint[(c, pc)]`.
 - `matches[(c, idx)]` — every `NodeMatch { prev_class, prev_children }` witnessing that e-node `idx` in `c` exists in `prev`.
 
-Now `FrontierDrawer` draws terms from `root` that are **guaranteed** to be:
+Now `FrontierContext` (driven via `GraphDrawer` / `CountTable` on
+`NovelTermCount`) draws terms from `root` that are **guaranteed** to be:
 1. **Novel** (`prev.lookup(t) == None`),
 2. **Exact size `s`**,
 3. **Distinct** (without replacement, zero rejection retries), and
@@ -20,9 +21,10 @@ It achieves this by plugging a **two-state tree automaton** into the exact same
 
 > **Where the code lives:**
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
->   `FrontierPackage`, `FrontierDrawer`, `State`, `Branch`, `completes_some_match`
+>   `FrontierPackage` (`Package<L, N, NovelTermCount>`), `FrontierContext`,
+>   `State`, `Branch`, `completes_some_match`
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — shared
->   `Drawer`, `SamplePackage`, `draw_children`
+>   `Package`, `GraphDrawer`, `CountTable`, `Drawer`, `SamplePackage`, `draw_children`
 > - [`src/sampling/weigher.rs`](../src/sampling/weigher.rs) — `Weigher`
 > - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
 
@@ -86,7 +88,7 @@ Suppose `prev` contains `F(A, B)` but *not* `F(B, B)`. At an e-node
 
 ## 2. Enumerating feasible branches
 
-At `(c, s, state)`, `FrontierDrawer::branches` produces all feasible `Branch`
+At `(c, s, state)`, `FrontierContext::branches` produces all feasible `Branch`
 options — each carrying a `node_idx`, a `child_states` profile, the child
 histograms, and the exact count `convolve_at(child_hists, s - 1) > 0`.
 
@@ -183,7 +185,7 @@ Let's trace both counting and drawing at `root = R`, `s = 3`:
    | `(SharedWith(B), SharedWith(A))` | Feasible | 1 | `Add(b, a)` |
    | `(SharedWith(B), SharedWith(B))` | Feasible | 1 | `Add(b, b)` |
 
-   Under `Policy::Count`, `FrontierDrawer` draws uniformly without replacement
+   Under `Policy::Count`, frontier drawing draws uniformly without replacement
    from `{Add(a, a), Add(b, a), Add(b, b)}` and can never produce `Add(a, b)`.
    *(Verified by `sampling::draw::frontier::tests::independent_frontier_draw_union_diagonal`.)*
 
@@ -248,7 +250,7 @@ let terms = package.draw_samples(count, policy, seed)?;
 
 ### Possible future optimizations
 
-Keeping the boundary between feasibility (`FrontierDrawer`) and selection
+Keeping the boundary between feasibility (`FrontierContext`) and selection
 (`Weigher` / `SampledTrie`) intact makes two optimizations straightforward if
 profiling ever calls for them:
 

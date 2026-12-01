@@ -8,18 +8,19 @@ with a configurable sampling distribution (`Count`, `Uniform`, or `Smallest`).
 A key architectural boundary makes this clean and reusable across both whole
 and frontier sampling:
 
-- **The drawer (`WholeDrawer` / `FrontierDrawer`)** decides *which* choices are
-  valid at each step (e-nodes, child-size splits, and—for frontier drawing—
-  novelty states).
+- **The drawer (`GraphDrawer` + `CountTable` impls in `whole` / `frontier`)**
+  decides *which* choices are valid at each step (e-nodes, child-size splits,
+  and—for frontier drawing—novelty states).
 - **`Weigher`** decides *how to pick* among those already-valid choices.
 - **`SampledTrie`** tracks previously drawn terms so no term is ever drawn
   twice, in **one pass per term with zero rejection retries**.
 
 > **Where the code lives:**
-> - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — `Drawer` trait,
->   `SamplePackage` trait, `draw_children`
+> - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — `Package`,
+>   `GraphDrawer`, `CountTable`, `Drawer` trait, `SamplePackage` trait,
+>   `draw_children`
 > - [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) —
->   `WholePackage` and `WholeDrawer`
+>   `WholePackage` (`Package<L, N, ClassHistograms>`) and `WholeContext`
 > - [`src/sampling/weigher.rs`](../src/sampling/weigher.rs) — `Choice` and
 >   `Weigher` (`Count` / `Uniform`)
 > - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
@@ -47,7 +48,7 @@ each bucket for deterministic output ordering.
 
 ## 2. Top-down recursive drawing
 
-To draw one term of exact size `s` from canonical e-class `c` (`WholeDrawer::draw_rec`):
+To draw one term of exact size `s` from canonical e-class `c` (`WholeContext::construct`):
 
 1. **Enumerate feasible e-nodes:** for each e-node `n` in `c`, compute how many
    size-`s` terms it can produce by convolving its children's histograms at

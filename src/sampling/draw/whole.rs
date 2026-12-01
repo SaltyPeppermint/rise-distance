@@ -1,42 +1,24 @@
 use egg::{Analysis, EGraph, Id, Language, RecExpr};
 use num_bigint::BigUint;
-use rand_chacha::ChaCha8Rng;
 use smallvec::SmallVec;
 
-use crate::cli::Policy;
 use crate::eqsat::EqsatResult;
 use crate::origin::OriginLang;
-use crate::sampling::count::whole;
-use crate::sampling::draw::{self, DrawCursor, Drawer, DrawingError, SamplePackage, SampledTrie};
+use crate::sampling::count::whole::{self, ClassHistograms};
+use crate::sampling::draw::{self, CountTable, DrawCursor, Package};
 use crate::sampling::weigher::{Choice, Weigher};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::{self, HashMap};
 
-struct WholeDrawer<'a, 'b, L: Language, N: Analysis<L>> {
-    /// Histogram of the counts for each class, indexed by `node_idx`
-    counts: &'a HashMap<Id, HashMap<usize, BigUint>>,
+struct WholeContext<'a, 'b, L: Language, N: Analysis<L>> {
+    counts: &'a ClassHistograms,
     graph: &'b EGraph<L, N>,
-    root: Id,
     weigher: Weigher,
 }
 
-impl<'a, 'b, L: Language, N: Analysis<L>> WholeDrawer<'a, 'b, L, N> {
-    fn new(
-        counts: &'a HashMap<Id, HashMap<usize, BigUint>>,
-        graph: &'b EGraph<L, N>,
-        root: Id,
-        weigher: Weigher,
-    ) -> Self {
-        Self {
-            counts,
-            graph,
-            root: graph.find(root),
-            weigher,
-        }
-    }
-
-    /// The counted histograms of a nodes children or `None` if any
-    /// child were not counted => 0
+impl<L: Language, N: Analysis<L>> WholeContext<'_, '_, L, N> {
+    /// The counted histograms of a node's children, or `None` if any child was
+    /// not counted (count = 0).
     fn child_hists(&self, node: &L) -> Option<SmallVec<[&HashMap<usize, BigUint>; INLINE_ARITY]>> {
         node.children()
             .iter()
@@ -44,7 +26,7 @@ impl<'a, 'b, L: Language, N: Analysis<L>> WholeDrawer<'a, 'b, L, N> {
             .collect()
     }
 
-    fn draw_rec(
+    fn construct(
         &self,
         id: Id,
         size: usize,
@@ -83,7 +65,7 @@ impl<'a, 'b, L: Language, N: Analysis<L>> WholeDrawer<'a, 'b, L, N> {
             active_rest,
             cursor,
             |i, child_size, child_rest, cur| {
-                self.draw_rec(children_ids[i], child_size, child_rest, cur)
+                self.construct(children_ids[i], child_size, child_rest, cur)
             },
         );
 
@@ -91,19 +73,25 @@ impl<'a, 'b, L: Language, N: Analysis<L>> WholeDrawer<'a, 'b, L, N> {
     }
 }
 
-impl<L: Language, N: Analysis<L>> Drawer<L> for WholeDrawer<'_, '_, L, N> {
-    fn root_histogram(&self) -> Option<&HashMap<usize, BigUint>> {
-        self.counts.get(&self.root)
+impl<L: Language, N: Analysis<L>> CountTable<L, N> for ClassHistograms {
+    fn root_histogram(&self, root: Id) -> Option<&HashMap<usize, BigUint>> {
+        self.get(&root)
     }
 
-    fn draw_next(
+    fn draw_root(
         &self,
+        graph: &EGraph<L, N>,
+        root: Id,
         size: usize,
-        sampled: &mut SampledTrie,
-        rng: &mut ChaCha8Rng,
+        weigher: Weigher,
+        cursor: &mut DrawCursor<'_>,
     ) -> RecExpr<OriginLang<L>> {
-        let mut cursor = DrawCursor::new(sampled, rng);
-        self.draw_rec(self.root, size, Some(&BigUint::ONE), &mut cursor)
+        WholeContext {
+            counts: self,
+            graph,
+            weigher,
+        }
+        .construct(root, size, Some(&BigUint::ONE), cursor)
     }
 }
 
@@ -111,26 +99,9 @@ impl<L: Language, N: Analysis<L>> Drawer<L> for WholeDrawer<'_, '_, L, N> {
 /// construction.
 ///
 /// Construction consumes [`EqsatResult`] and discards its run metadata.
-pub struct WholePackage<L: Language, N: Analysis<L>> {
-    egraph: EGraph<L, N>,
-    counts: HashMap<Id, HashMap<usize, BigUint>>,
-    root: Id,
-}
+pub type WholePackage<L, N> = Package<L, N, ClassHistograms>;
 
 impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
-    fn from_counts(
-        egraph: EGraph<L, N>,
-        root: Id,
-        counts: HashMap<Id, HashMap<usize, BigUint>>,
-    ) -> Option<WholePackage<L, N>> {
-        counts.get(&root)?;
-        Some(WholePackage {
-            egraph,
-            counts,
-            root,
-        })
-    }
-
     /// Build a package ending at the smallest root size that makes at least
     /// `min_extractable` terms available.
     ///
@@ -149,37 +120,9 @@ impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
         let (egraph, root) = result.into_curr();
-        let root = egraph.find(root);
-
-        let (max_size, counts) = whole::count(&egraph, root, search_step, min_extractable)?;
-
-        Self::from_counts(egraph, root, counts)
-            .map(|package| (max_size, package))
-            .ok_or(BigUint::ZERO)
-    }
-}
-
-impl<L: Language, N: Analysis<L>> SamplePackage<L> for WholePackage<L, N> {
-    /// Root-term counts by size.
-    ///
-    /// # Panics
-    ///
-    /// Panics if package construction violated its root-histogram invariant.
-    fn root_histogram(&self) -> &HashMap<usize, BigUint> {
-        self.counts
-            .get(&self.root)
-            .expect("root histogram present iff build returned Some")
-    }
-
-    /// Draw exact root samples from the whole e-graph.
-    fn draw_samples(
-        &self,
-        count: usize,
-        policy: Policy,
-        seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
-        WholeDrawer::new(&self.counts, &self.egraph, self.root, policy.into())
-            .draw_for_policy(count, policy, seed)
+        Self::build_with(egraph, root, |eg, r| {
+            whole::count(eg, r, search_step, min_extractable)
+        })
     }
 }
 
@@ -188,7 +131,10 @@ mod tests {
     use super::*;
     use crate::langs::math::{self, Math};
     use crate::origin;
+    use crate::sampling::draw::{Drawer, DrawingError, GraphDrawer, SamplePackage, test_helpers};
     use Weigher::{Count, Uniform};
+
+    type WholeDrawer<'a, 'b, L, N> = GraphDrawer<'a, 'b, L, N, ClassHistograms>;
 
     fn rooted_counts(
         min_extractable: usize,
@@ -207,20 +153,7 @@ mod tests {
         // sizes 1, 3, 5, ... The whole package ignores prev entirely, so a
         // threshold of 3 terms must yield max_size = 5 (where the frontier
         // would yield 9).
-        let mut curr = EGraph::<Math, ()>::new(());
-        curr.enable_union_event_recording();
-        let a = curr.add(math::sym("a"));
-        let b = curr.add(math::sym("b"));
-        let apb = curr.add(Math::Add([a, b]));
-        curr.rebuild();
-        let prev_raw_node_count = curr.nodes().len();
-        let prev_union_event_count = curr.union_event_count();
-
-        curr.union(a, apb);
-        curr.rebuild();
-
-        let result =
-            EqsatResult::new_for_tests(curr, apb, prev_raw_node_count, prev_union_event_count);
+        let result = test_helpers::cyclic_add_eqsat_result();
         let (used_max_size, package) =
             WholePackage::build(result, 2, 3).expect("build should succeed");
 
@@ -234,15 +167,10 @@ mod tests {
     fn build_reports_insufficient_terms_when_short() {
         // A single leaf has exactly one extractable term, so a threshold of
         // 3 can never be met and the acyclic bound stops the scan cleanly.
-        let mut graph = EGraph::<Math, ()>::new(());
-        graph.enable_union_event_recording();
-        let root = graph.add(math::sym("a"));
-        graph.rebuild();
-        let prev_raw_node_count = graph.nodes().len();
-        let prev_union_event_count = graph.union_event_count();
-
-        let result =
-            EqsatResult::new_for_tests(graph, root, prev_raw_node_count, prev_union_event_count);
+        let result = test_helpers::eqsat_result_from_boundary(
+            |g| (g.add(math::sym("a")), ()),
+            |_, _, ()| {},
+        );
         let Err(found) = WholePackage::build(result, 2, 3) else {
             panic!("a single term cannot satisfy a threshold of 3");
         };
@@ -300,17 +228,7 @@ mod tests {
 
     #[test]
     fn uniform_draw_batch_finds_all_unique() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let a1 = graph.add(math::sym("a1"));
-        let a2 = graph.add(math::sym("a2"));
-        graph.union(a1, a2);
-        let b1 = graph.add(math::sym("b1"));
-        let b2 = graph.add(math::sym("b2"));
-        let b3 = graph.add(math::sym("b3"));
-        graph.union(b1, b2);
-        graph.union(b1, b3);
-        let root = graph.add(Math::Add([a1, b1]));
-        graph.rebuild();
+        let (graph, root) = test_helpers::ab_add_graph();
 
         let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
@@ -353,17 +271,7 @@ mod tests {
 
     #[test]
     fn count_draw_batch_finds_unique() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        let a1 = graph.add(math::sym("a1"));
-        let a2 = graph.add(math::sym("a2"));
-        graph.union(a1, a2);
-        let b1 = graph.add(math::sym("b1"));
-        let b2 = graph.add(math::sym("b2"));
-        let b3 = graph.add(math::sym("b3"));
-        graph.union(b1, b2);
-        graph.union(b1, b3);
-        let root = graph.add(Math::Add([a1, b1]));
-        graph.rebuild();
+        let (graph, root) = test_helpers::ab_add_graph();
 
         let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);
@@ -378,17 +286,7 @@ mod tests {
         // Root Add([a-class, b-class]) has 2 * 3 = 6 distinct terms of size 3.
         // A batch is all-or-nothing: exactly 6 is satisfiable, and asking for
         // more than the size holds fails instead of returning a short draw.
-        let mut graph = EGraph::<Math, ()>::new(());
-        let a1 = graph.add(math::sym("a1"));
-        let a2 = graph.add(math::sym("a2"));
-        graph.union(a1, a2);
-        let b1 = graph.add(math::sym("b1"));
-        let b2 = graph.add(math::sym("b2"));
-        let b3 = graph.add(math::sym("b3"));
-        graph.union(b1, b2);
-        graph.union(b1, b3);
-        let root = graph.add(Math::Add([a1, b1]));
-        graph.rebuild();
+        let (graph, root) = test_helpers::ab_add_graph();
 
         let counts = rooted_counts(6, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);

@@ -58,35 +58,28 @@ impl<K: Eq + Hash, N: Eq + Hash> LayerTable<K, N> {
         children: &[K],
         total: usize,
     ) -> Option<BigUint> {
-        let count = match children {
-            [] => return (total == 0).then_some(BigUint::ONE),
-            [only] => {
-                return self
-                    .data
-                    .get(only)
-                    .and_then(|hist| hist.get(&total))
-                    .cloned();
-            }
-            [first, last] => {
-                sampling::convolve_entry(self.data.get(first)?, self.data.get(last)?, total)
-            }
-            [first, .., last] => {
+        let data = &self.data;
+        let suffix = &mut self.suffix;
+        sampling::convolve_slice_at(
+            children,
+            total,
+            |k| data.get(k),
+            |first, middle, last| {
                 // Every stored suffix covers at least two children, so no entry
                 // can be non-zero for `total < 2`.
                 if total < 2 {
                     return None;
                 }
-                let tables = self
-                    .suffix
+                let tables = suffix
                     .entry(node_key)
-                    .or_insert_with(|| vec![HashMap::default(); children.len() - 2]);
+                    .or_insert_with(|| vec![HashMap::default(); middle.len()]);
                 // `tables[j]` is suffix position `j + 1` (children `j + 1..n`).
                 for j in (0..tables.len()).rev() {
-                    let Some(child_hist) = self.data.get(&children[j + 1]) else {
+                    let Some(child_hist) = data.get(&middle[j]) else {
                         continue;
                     };
                     let (head, tail) = tables.split_at_mut(j + 1);
-                    let Some(rest) = tail.first().or_else(|| self.data.get(last)) else {
+                    let Some(rest) = tail.first().or_else(|| data.get(last)) else {
                         continue;
                     };
                     let c = sampling::convolve_entry(child_hist, rest, total);
@@ -94,9 +87,8 @@ impl<K: Eq + Hash, N: Eq + Hash> LayerTable<K, N> {
                         head[j].insert(total, c);
                     }
                 }
-                sampling::convolve_entry(self.data.get(first)?, &tables[0], total)
-            }
-        };
-        (count != BigUint::ZERO).then_some(count)
+                Some(sampling::convolve_entry(data.get(first)?, &tables[0], total))
+            },
+        )
     }
 }

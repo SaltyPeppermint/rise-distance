@@ -8,7 +8,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::EqsatConfig;
+use rise_distance::eqsat::{self, EqsatConfig};
 use rise_distance::generator::{Samplable, SizeUniformSampler};
 use rise_distance::langs::{Lang, math, prop};
 
@@ -106,12 +106,11 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
     let runner = config.build_runner().with_expr(expr);
 
     let start = Instant::now();
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runner.run(rules)))
-        .map_err(|_panic| {
-            eprintln!("panic caught in iter_check_hook for expr: {expr}");
-            eprintln!("It is safe to ignore the output of egg here");
-        })
-        .ok()?;
+    let Some((r, mem_report)) = eqsat::run_catching_panic(runner, rules) else {
+        eprintln!("panic caught in iter_check_hook for expr: {expr}");
+        eprintln!("It is safe to ignore the output of egg here");
+        return None;
+    };
     let stop_time = start.elapsed().as_secs_f64();
 
     // Resource exhaustion passes; saturation does not.
@@ -125,7 +124,6 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
         return None;
     }
 
-    let mem_report = r.final_memory_report()?;
     let stop_reason = r.stop_reason?;
 
     Some(Measurement {

@@ -32,10 +32,10 @@ Each document builds on the ones before it:
    well-scoped binder operators (`Diff`, `Integral`).
 2. **[Counting terms in an e-graph](egraph_counting.md)** — How size-layered
    dynamic programming (`LayerTable`) handles cyclic e-graphs, how root budgets
-   (`MinSizes`, `RootBudgets`) skip irrelevant subgraphs, and how geometric cap
-   doubling finds the smallest size with enough terms.
+   (`RootBudgets`) skip irrelevant subgraphs, and how geometric cap doubling
+   (`search_min_size`) finds the smallest size with enough terms.
 3. **[Drawing terms from an e-graph](egraph_drawing.md)** — How top-down
-   construction (`WholeDrawer`, `draw_children`), pluggable selection policies
+   construction (`GraphDrawer`, `draw_children`), pluggable selection policies
    (`Weigher`: `Count`, `Uniform`, `Smallest`), and `SampledTrie` draw distinct
    terms without replacement and with zero rejection retries.
 4. **[Counting novel frontier terms](frontier_counting.md)** — Extending
@@ -52,11 +52,11 @@ Each document builds on the ones before it:
 | Stage | Key types | Source |
 | :--- | :--- | :--- |
 | Grammar seed sampling | `Grammar`, `Samplable`, `SizeUniformSampler` | [`src/generator.rs`](../src/generator.rs) |
-| Root budgets & cap search | `MinSizes`, `RootBudgets`, `ReachableSummary`, `doubling_caps` | [`src/sampling/count/budgets.rs`](../src/sampling/count/budgets.rs) |
+| Root budgets & cap search | `RootBudgets`, `ReachableSummary`, `SizeScan`, `search_min_size` | [`src/sampling/count/budgets.rs`](../src/sampling/count/budgets.rs) |
 | Size-layered DP kernel | `LayerTable` | [`src/sampling/count/mod.rs`](../src/sampling/count/mod.rs) |
-| Whole-graph counting | `whole::count`, `whole::step` | [`src/sampling/count/whole.rs`](../src/sampling/count/whole.rs) |
-| Novel frontier counting | `NovelTermCount`, `NodeMatch`, `enumerate_matches` | [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) |
+| Whole-graph counting | `whole::count`, `WholeScan` | [`src/sampling/count/whole.rs`](../src/sampling/count/whole.rs) |
+| Novel frontier counting | `NovelTermCount`, `NovelScan`, `NodeMatch`, `enumerate_matches` | [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) |
 | Previous-boundary lookup | `PrevId`, `PrevIndex`, `PreviousLookup` | [`src/previous.rs`](../src/previous.rs) |
-| Shared drawing & policies | `Drawer`, `SamplePackage`, `draw_children`, `Weigher`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/weigher.rs`](../src/sampling/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
-| Whole-graph drawing | `WholePackage`, `WholeDrawer` | [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) |
-| Novel frontier drawing | `FrontierPackage`, `FrontierDrawer`, `State` | [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) |
+| Shared drawing & policies | `Package`, `GraphDrawer`, `CountTable`, `Drawer`, `SamplePackage`, `draw_children`, `Weigher`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/weigher.rs`](../src/sampling/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
+| Whole-graph drawing | `WholePackage`, `WholeContext` | [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) |
+| Novel frontier drawing | `FrontierPackage`, `FrontierContext`, `State` | [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) |

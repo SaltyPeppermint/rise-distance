@@ -552,3 +552,50 @@ mod tests {
         assert!(tv < 0.015, "total-variation distance {tv} is too large");
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_helpers {
+    use std::fmt::Display;
+
+    use egg::{AstSize, CostFunction};
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    use super::{Samplable, SizeUniformSampler};
+    use crate::utils::HashSet;
+
+    pub(crate) fn assert_samples_have_target_size<L: Samplable + Display>(targets: &[usize]) {
+        for &target in targets {
+            let sampler = SizeUniformSampler::<L>::new(target, None);
+            let mut rng = ChaCha8Rng::seed_from_u64(42);
+            for expr in sampler.sample_many(&mut rng, 50) {
+                assert_eq!(AstSize.cost_rec(&expr), target, "wrong size for {expr}");
+            }
+        }
+    }
+
+    pub(crate) fn assert_sampling_is_diverse<L: Samplable + Display>() {
+        let sampler = SizeUniformSampler::<L>::new(12, None);
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let distinct = sampler
+            .sample_many(&mut rng, 200)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<HashSet<_>>();
+        assert!(distinct.len() > 190, "only {} distinct", distinct.len());
+    }
+
+    pub(crate) fn assert_all_operators_reachable<L: Samplable + Display>(ops: &[&str]) {
+        let sampler = SizeUniformSampler::<L>::new(20, None);
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let all = sampler
+            .sample_many(&mut rng, 500)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        for &op in ops {
+            assert!(all.contains(op), "operator {op} never generated");
+        }
+    }
+}

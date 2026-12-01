@@ -2,8 +2,8 @@ use std::iter;
 use std::time::Duration;
 
 use egg::{
-    Analysis, BackoffScheduler, EGraph, Id, Iteration, IterationData, Language, RecExpr, Rewrite,
-    Runner, StopReason,
+    Analysis, BackoffScheduler, EGraph, Id, Iteration, IterationData, Language, MemoryReport,
+    RecExpr, Rewrite, Runner, StopReason,
 };
 use serde::{Deserialize, Serialize};
 use strum::Display;
@@ -17,15 +17,24 @@ use crate::utils::{self, HashMap, HashSet};
 /// to avoid confusion with human-intended logging
 pub const EVENT_PREFIX: &str = "@EQSAT";
 
+/// Measurements collected from a finished eqsat run after rebuilding.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunStats {
+    pub iterations: Vec<Iteration<()>>,
+    pub nodes: usize,
+    pub classes: usize,
+    /// Final process live heap.
+    pub allocated: u64,
+    /// Peak process live heap.
+    pub peak_allocated: u64,
+}
+
 #[derive(Debug, Error, Display, Serialize, Clone)]
 pub enum AttemptError {
     Unreached {
         stop_reason: StopReason,
-        iterations: Vec<Iteration<()>>,
-        nodes: usize,
-        classes: usize,
-        final_allocated: u64,
-        peak_allocated: u64,
+        #[serde(flatten)]
+        stats: RunStats,
     },
     PanicWhileAttempt,
 }
@@ -127,12 +136,6 @@ impl<L: Language, N: Analysis<L>> EqsatResult<L, N> {
     #[must_use]
     pub const fn curr(&self) -> &EGraph<L, N> {
         &self.curr
-    }
-
-    /// Reconstruct the previous-boundary index without mutating the final graph.
-    #[cfg(test)]
-    pub(crate) fn prev_index(&self) -> PrevIndex<L> {
-        self.prev_boundary.prev_index(&self.curr)
     }
 
     /// Per-iteration metadata, starting with the initial e-graph iteration.
@@ -298,20 +301,26 @@ fn goal_reached<L: Language, N: Analysis<L>>(
         .is_some_and(|e| egraph.find(e) == root)
 }
 
-/// Outputs from a reached run, including the rebuilt final e-graph size.
-#[derive(Serialize)]
-pub struct ReachedRun {
-    pub iterations: Vec<Iteration<()>>,
-    pub nodes: usize,
-    pub classes: usize,
-    /// Final process live heap.
-    pub allocated: u64,
-    /// Peak process live heap.
-    pub peak_allocated: u64,
+/// Run `runner` under `catch_unwind`, returning the finished runner and its
+/// final memory report, or `None` if `runner.run` panicked.
+///
+/// # Panics
+///
+/// Panics if `runner` was not configured with a memory tracker.
+pub fn run_catching_panic<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
+    runner: Runner<L, N, D>,
+    rules: &[Rewrite<L, N>],
+) -> Option<(Runner<L, N, D>, MemoryReport)> {
+    let runner =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runner.run(rules))).ok()?;
+    let memory = runner
+        .final_memory_report()
+        .expect("configured runner has final memory report");
+    Some((runner, memory))
 }
 
 /// Run eqsat from unioned `guides` and check whether `goal` is reached.
-/// Returns a [`ReachedRun`] if reached, an error otherwise.
+/// Returns [`RunStats`] if reached, an error otherwise.
 ///
 /// # Errors
 ///
@@ -326,7 +335,7 @@ pub fn guided<L: Language + 'static, N: Analysis<L> + Default>(
     rules: &[Rewrite<L, N>],
     eqsat: &EqsatConfig,
     full_union: bool,
-) -> Result<ReachedRun, AttemptError> {
+) -> Result<RunStats, AttemptError> {
     assert!(!guides.is_empty(), "must have at least one guide");
 
     let runner = eqsat.build_runner();
@@ -348,7 +357,7 @@ pub fn unguided<L: Language + 'static, N: Analysis<L> + Default>(
     goal: &RecExpr<L>,
     rules: &[Rewrite<L, N>],
     eqsat: &EqsatConfig,
-) -> Result<ReachedRun, AttemptError> {
+) -> Result<RunStats, AttemptError> {
     let runner = eqsat.build_runner().with_expr(start);
     run_until_goal(runner, goal, rules, format_args!("start term: {start:?}"))
 }
@@ -360,7 +369,7 @@ fn run_until_goal<L: Language + 'static, N: Analysis<L> + Default>(
     goal: &RecExpr<L>,
     rules: &[Rewrite<L, N>],
     context: std::fmt::Arguments,
-) -> Result<ReachedRun, AttemptError> {
+) -> Result<RunStats, AttemptError> {
     let goal_clone = goal.clone();
     runner.hooks.insert(
         0,
@@ -373,33 +382,27 @@ fn run_until_goal<L: Language + 'static, N: Analysis<L> + Default>(
         }),
     );
 
-    let Ok(mut runner) =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runner.run(rules)))
-    else {
+    let Some((mut runner, memory)) = run_catching_panic(runner, rules) else {
         eprintln!("Panic caught during verification for {context}");
         return Err(AttemptError::PanicWhileAttempt);
     };
-    let memory = runner
-        .final_memory_report()
-        .expect("configured runner has final memory report");
     runner.egraph.rebuild();
     let root = runner.roots[0];
-    if goal_reached(goal, &runner.egraph, root) {
-        Ok(ReachedRun {
-            iterations: runner.iterations,
-            nodes: runner.egraph.total_number_of_nodes(),
-            classes: runner.egraph.classes().len(),
-            allocated: memory.final_reading,
-            peak_allocated: memory.peak_reading,
-        })
+    let reached = goal_reached(goal, &runner.egraph, root);
+    let stop_reason = runner.stop_reason;
+    let stats = RunStats {
+        iterations: runner.iterations,
+        nodes: runner.egraph.total_number_of_nodes(),
+        classes: runner.egraph.classes().len(),
+        allocated: memory.final_reading,
+        peak_allocated: memory.peak_reading,
+    };
+    if reached {
+        Ok(stats)
     } else {
         Err(AttemptError::Unreached {
-            stop_reason: runner.stop_reason.clone().unwrap(),
-            iterations: runner.iterations,
-            nodes: runner.egraph.total_number_of_nodes(),
-            classes: runner.egraph.classes().len(),
-            final_allocated: memory.final_reading,
-            peak_allocated: memory.peak_reading,
+            stop_reason: stop_reason.unwrap(),
+            stats,
         })
     }
 }
@@ -505,7 +508,7 @@ mod tests {
         let result = run::<Math, (), _>(&start, rules.iter(), &config)
             .expect("three boundary states should produce a previous index");
         let union_event_count = result.curr().union_event_count();
-        let prev = result.prev_index();
+        let prev = result.prev_boundary.prev_index(&result.curr);
         assert_eq!(
             result.curr().union_event_count(),
             union_event_count,
@@ -524,7 +527,7 @@ mod tests {
             "c was added only in the final distinct state"
         );
 
-        let prev_again = result.prev_index();
+        let prev_again = result.prev_boundary.prev_index(&result.curr);
         assert!(prev_again.lookup(math::sym("a")).is_some());
         assert!(prev_again.lookup(math::sym("c")).is_none());
     }

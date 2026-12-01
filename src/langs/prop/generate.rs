@@ -31,50 +31,25 @@ fn default_symbols() -> Vec<Prop> {
 
 #[cfg(test)]
 mod tests {
-    use egg::{AstSize, CostFunction};
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
     use super::*;
-    use crate::generator::SizeUniformSampler;
-    use crate::utils::HashSet;
+    use crate::generator::{SizeUniformSampler, test_helpers};
 
     #[test]
     fn samples_have_exactly_the_target_size() {
-        for target in [1, 2, 5, 10, 15, 30] {
-            let sampler = SizeUniformSampler::<Prop>::new(target, None);
-            let mut rng = ChaCha8Rng::seed_from_u64(42);
-            for expr in sampler.sample_many(&mut rng, 50) {
-                assert_eq!(AstSize.cost_rec(&expr), target, "wrong size for {expr}");
-            }
-        }
+        test_helpers::assert_samples_have_target_size::<Prop>(&[1, 2, 5, 10, 15, 30]);
     }
 
     #[test]
     fn sampling_is_diverse() {
-        let sampler = SizeUniformSampler::<Prop>::new(12, None);
-        let mut rng = ChaCha8Rng::seed_from_u64(5);
-        let distinct = sampler
-            .sample_many(&mut rng, 200)
-            .iter()
-            .map(ToString::to_string)
-            .collect::<HashSet<_>>();
-        assert!(distinct.len() > 190, "only {} distinct", distinct.len());
+        test_helpers::assert_sampling_is_diverse::<Prop>();
     }
 
     #[test]
     fn all_operators_are_reachable() {
-        let sampler = SizeUniformSampler::<Prop>::new(20, None);
-        let mut rng = ChaCha8Rng::seed_from_u64(11);
-        let all = sampler
-            .sample_many(&mut rng, 500)
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        for op in ["&", "~", "|", "->"] {
-            assert!(all.contains(op), "operator {op} never generated");
-        }
+        test_helpers::assert_all_operators_reachable::<Prop>(&["&", "~", "|", "->"]);
     }
 
     #[test]

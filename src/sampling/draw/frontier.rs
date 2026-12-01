@@ -1,46 +1,29 @@
 use egg::{Analysis, EGraph, Id, Language, RecExpr};
 use num_bigint::BigUint;
-use rand_chacha::ChaCha8Rng;
 use smallvec::SmallVec;
 
-use crate::cli::Policy;
 use crate::eqsat::EqsatResult;
 use crate::origin::OriginLang;
 use crate::previous::PrevId;
 use crate::sampling::count::novel::{NodeMatch, NovelTermCount};
-use crate::sampling::draw::{self, DrawCursor, Drawer, DrawingError, SamplePackage, SampledTrie};
+use crate::sampling::draw::{self, CountTable, DrawCursor, Package};
 use crate::sampling::weigher::{Choice, Weigher};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::{self, HashMap};
 
 /// Draws frontier terms without replacement using the supplied local weighting
-/// policy and a pre-order [`SampledTrie`] of previously drawn derivations.
+/// policy and a pre-order [`super::SampledTrie`] of previously drawn derivations.
 ///
 /// `Count` weights each remaining branch proportionally to its unsampled
 /// completions, giving exact uniform sampling without replacement. `Uniform`
 /// gives every non-exhausted local choice equal weight.
-struct FrontierDrawer<'a, 'g, L: Language, N: Analysis<L>> {
+struct FrontierContext<'a, 'g, L: Language, N: Analysis<L>> {
     counts: &'a NovelTermCount,
     graph: &'g EGraph<L, N>,
-    root: Id,
     weigher: Weigher,
 }
 
-impl<'a, 'g, L: Language, N: Analysis<L>> FrontierDrawer<'a, 'g, L, N> {
-    fn new(
-        counts: &'a NovelTermCount,
-        graph: &'g EGraph<L, N>,
-        root: Id,
-        weigher: Weigher,
-    ) -> Self {
-        Self {
-            counts,
-            graph,
-            root: graph.find(root),
-            weigher,
-        }
-    }
-
+impl<L: Language, N: Analysis<L>> FrontierContext<'_, '_, L, N> {
     fn histogram(&self, child: Id, state: State) -> Option<&HashMap<usize, BigUint>> {
         let canon = self.graph.find(child);
         match state {
@@ -180,25 +163,25 @@ impl<'a, 'g, L: Language, N: Analysis<L>> FrontierDrawer<'a, 'g, L, N> {
     }
 }
 
-impl<L: Language, N: Analysis<L>> Drawer<L> for FrontierDrawer<'_, '_, L, N> {
-    fn root_histogram(&self) -> Option<&HashMap<usize, BigUint>> {
-        self.counts.novel_histogram(self.root)
+impl<L: Language, N: Analysis<L>> CountTable<L, N> for NovelTermCount {
+    fn root_histogram(&self, root: Id) -> Option<&HashMap<usize, BigUint>> {
+        self.novel_histogram(root)
     }
 
-    fn draw_next(
+    fn draw_root(
         &self,
+        graph: &EGraph<L, N>,
+        root: Id,
         size: usize,
-        sampled: &mut SampledTrie,
-        rng: &mut ChaCha8Rng,
+        weigher: Weigher,
+        cursor: &mut DrawCursor<'_>,
     ) -> RecExpr<OriginLang<L>> {
-        let mut cursor = DrawCursor::new(sampled, rng);
-        self.construct(
-            self.root,
-            size,
-            State::Novel,
-            Some(&BigUint::ONE),
-            &mut cursor,
-        )
+        FrontierContext {
+            counts: self,
+            graph,
+            weigher,
+        }
+        .construct(root, size, State::Novel, Some(&BigUint::ONE), cursor)
     }
 }
 
@@ -230,26 +213,9 @@ fn completes_some_match(profile: &[State], matches: &[NodeMatch]) -> bool {
 /// Final e-graph and complete count tables for frontier sample construction.
 ///
 /// Construction consumes [`EqsatResult`] and discards its run metadata.
-pub struct FrontierPackage<L: Language, N: Analysis<L>> {
-    egraph: EGraph<L, N>,
-    counts: NovelTermCount,
-    root: Id,
-}
+pub type FrontierPackage<L, N> = Package<L, N, NovelTermCount>;
 
 impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
-    fn from_counts(
-        egraph: EGraph<L, N>,
-        root: Id,
-        counts: NovelTermCount,
-    ) -> Option<FrontierPackage<L, N>> {
-        counts.novel_histogram(root)?;
-        Some(FrontierPackage {
-            egraph,
-            counts,
-            root,
-        })
-    }
-
     /// Build a package ending at the smallest novel root size that makes at
     /// least `min_extractable` novel terms available.
     ///
@@ -268,43 +234,15 @@ impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
         let (egraph, root, prev_boundary) = result.into_curr_and_boundary();
-        let root = egraph.find(root);
-
-        let (max_size, counts) = NovelTermCount::build(
-            &egraph,
-            || prev_boundary.prev_index(&egraph),
-            root,
-            search_step,
-            min_extractable,
-        )?;
-
-        Self::from_counts(egraph, root, counts)
-            .map(|package| (max_size, package))
-            .ok_or(BigUint::ZERO)
-    }
-}
-
-impl<L: Language, N: Analysis<L>> SamplePackage<L> for FrontierPackage<L, N> {
-    /// Novel root-term counts by size.
-    ///
-    /// # Panics
-    ///
-    /// Panics if package construction violated its root-histogram invariant.
-    fn root_histogram(&self) -> &HashMap<usize, BigUint> {
-        self.counts
-            .novel_histogram(self.root)
-            .expect("root histogram present iff build returned Some")
-    }
-
-    /// Draw exact root samples absent from the previous boundary.
-    fn draw_samples(
-        &self,
-        count: usize,
-        policy: Policy,
-        seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
-        FrontierDrawer::new(&self.counts, &self.egraph, self.root, policy.into())
-            .draw_for_policy(count, policy, seed)
+        Self::build_with(egraph, root, |eg, r| {
+            NovelTermCount::build(
+                eg,
+                || prev_boundary.prev_index(eg),
+                r,
+                search_step,
+                min_extractable,
+            )
+        })
     }
 }
 
@@ -313,7 +251,10 @@ mod tests {
     use super::*;
     use crate::langs::math::{self, Math};
     use crate::origin;
+    use crate::sampling::draw::{Drawer, GraphDrawer, SamplePackage, test_helpers};
     use Weigher::{Count, Uniform};
+
+    type FrontierDrawer<'a, 'g, L, N> = GraphDrawer<'a, 'g, L, N, NovelTermCount>;
 
     #[test]
     fn build_runs_analysis_at_kth_novel_size() {
@@ -321,20 +262,7 @@ mod tests {
         // class extracts a, (+ a b), (+ (+ a b) b), ... (sizes 1, 3, 5, ...).
         // `a` and (+ a b) already exist in prev, so the novel sizes are
         // 5, 7, 9, ... asking for 3 sizes must yield max_size = 9.
-        let mut curr = EGraph::<Math, ()>::new(());
-        curr.enable_union_event_recording();
-        let a = curr.add(math::sym("a"));
-        let b = curr.add(math::sym("b"));
-        let apb = curr.add(Math::Add([a, b]));
-        curr.rebuild();
-        let prev_raw_node_count = curr.nodes().len();
-        let prev_union_event_count = curr.union_event_count();
-
-        curr.union(a, apb);
-        curr.rebuild();
-
-        let result =
-            EqsatResult::new_for_tests(curr, apb, prev_raw_node_count, prev_union_event_count);
+        let result = test_helpers::cyclic_add_eqsat_result();
         let (used_max_size, package) =
             FrontierPackage::build(result, 2, 3).expect("build should succeed");
 

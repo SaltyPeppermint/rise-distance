@@ -75,31 +75,53 @@ fn convolve_entry(
         .sum()
 }
 
+/// Count ways `items` (each mapped to an optional size histogram via `hist_of`)
+/// can sum to `total`, returning `None` when zero.
+///
+/// Handles arities 0, 1, and 2 directly and delegates arity >= 3 to
+/// `convolve_many(first, middle, last)`.
+fn convolve_slice_at<'a, T, L, M>(
+    items: &'a [T],
+    total: usize,
+    mut hist_of: L,
+    convolve_many: M,
+) -> Option<BigUint>
+where
+    L: FnMut(&'a T) -> Option<&'a HashMap<usize, BigUint>>,
+    M: FnOnce(&'a T, &'a [T], &'a T) -> Option<BigUint>,
+{
+    let count = match items {
+        [] => return (total == 0).then_some(BigUint::ONE),
+        [only] => {
+            return hist_of(only)?
+                .get(&total)
+                .filter(|c| **c != BigUint::ZERO)
+                .cloned();
+        }
+        [a, b] => convolve_entry(hist_of(a)?, hist_of(b)?, total),
+        [first, middle @ .., last] => convolve_many(first, middle, last)?,
+    };
+    (count != BigUint::ZERO).then_some(count)
+}
+
 /// The convolution of all `histograms` at exactly `budget`, or `None` when it
 /// is zero.
 fn convolve_at<H: Borrow<HashMap<usize, BigUint>>>(
     histograms: &[H],
     budget: usize,
 ) -> Option<BigUint> {
-    let count = match histograms {
-        [] => return (budget == 0).then_some(BigUint::ONE),
-        [only] => {
-            return only
-                .borrow()
-                .get(&budget)
-                .filter(|c| **c != BigUint::ZERO)
-                .cloned();
-        }
-        [a, b] => convolve_entry(a.borrow(), b.borrow(), budget),
-        [first, rest @ ..] => {
+    convolve_slice_at(
+        histograms,
+        budget,
+        |h| Some(h.borrow()),
+        |first, _, _| {
             if histograms.iter().any(|h| h.borrow().is_empty()) {
                 return None;
             }
-            let tail = convolve(rest, budget);
-            convolve_entry(first.borrow(), &tail, budget)
-        }
-    };
-    (count != BigUint::ZERO).then_some(count)
+            let tail = convolve(&histograms[1..], budget);
+            Some(convolve_entry(first.borrow(), &tail, budget))
+        },
+    )
 }
 
 /// Convolve child histograms right-to-left, returning suffix intermediates.

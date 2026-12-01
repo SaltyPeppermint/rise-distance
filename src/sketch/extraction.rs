@@ -155,18 +155,11 @@ where
                 precomputed_any,
                 memo,
             );
-
-            let mut data = egraph
-                .classes()
-                .map(|eclass| (eclass.id, contained_matches.get(&eclass.id).cloned()))
-                .collect();
-
-            ExtractContainsAnalysis::new(exprs, cost_fn, precomputed_any)
-                .one_shot_analysis(egraph, &mut data);
-
-            data.into_iter()
-                .filter_map(|(id, maybe_best)| maybe_best.map(|b| (id, b)))
-                .collect()
+            propagate_extract(
+                egraph,
+                &contained_matches,
+                ExtractContainsAnalysis::new(exprs, cost_fn, precomputed_any),
+            )
         }
         SketchLang::OnlyContains(inner_sketch_id) => {
             let contained_matches = rec_extract(
@@ -178,17 +171,11 @@ where
                 precomputed_any,
                 memo,
             );
-
-            let mut data = egraph
-                .classes()
-                .map(|eclass| (eclass.id, contained_matches.get(&eclass.id).cloned()))
-                .collect();
-
-            ExtractOnlyContainsAnalysis::new(exprs, cost_fn).one_shot_analysis(egraph, &mut data);
-
-            data.into_iter()
-                .filter_map(|(id, maybe_best)| maybe_best.map(|b| (id, b)))
-                .collect()
+            propagate_extract(
+                egraph,
+                &contained_matches,
+                ExtractOnlyContainsAnalysis::new(exprs, cost_fn),
+            )
         }
         SketchLang::Or(inner_sketch_ids) => {
             let matches = inner_sketch_ids
@@ -215,6 +202,27 @@ where
     // }
     memo.insert(sketch_id, result.clone());
     result
+}
+
+fn propagate_extract<L, A, Cost, S>(
+    egraph: &EGraph<L, A>,
+    contained_matches: &HashMap<Id, (Cost, usize)>,
+    mut analysis: S,
+) -> HashMap<Id, (Cost, usize)>
+where
+    L: Language,
+    A: Analysis<L>,
+    Cost: Clone,
+    S: SemiLatticeAnalysis<L, A, Data = Option<(Cost, usize)>>,
+{
+    let mut data = egraph
+        .classes()
+        .map(|eclass| (eclass.id, contained_matches.get(&eclass.id).cloned()))
+        .collect();
+    analysis.one_shot_analysis(egraph, &mut data);
+    data.into_iter()
+        .filter_map(|(id, maybe_best)| maybe_best.map(|b| (id, b)))
+        .collect()
 }
 
 #[cfg(test)]

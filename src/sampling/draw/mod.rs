@@ -4,7 +4,7 @@ mod whole;
 
 use std::borrow::Borrow;
 
-use egg::{Language, RecExpr};
+use egg::{Analysis, EGraph, Id, Language, RecExpr};
 use num_bigint::BigUint;
 use rand_chacha::ChaCha8Rng;
 use thiserror::Error;
@@ -19,6 +19,117 @@ pub use frontier::FrontierPackage;
 pub(super) use trie::DrawCursor;
 use trie::SampledTrie;
 pub use whole::WholePackage;
+
+/// Connects a count table (`ClassHistograms` or `NovelTermCount`) to
+/// [`Package`] and [`GraphDrawer`].
+pub trait CountTable<L: Language, N: Analysis<L>>: Sized {
+    fn root_histogram(&self, root: Id) -> Option<&HashMap<usize, BigUint>>;
+
+    fn draw_root(
+        &self,
+        graph: &EGraph<L, N>,
+        root: Id,
+        size: usize,
+        weigher: Weigher,
+        cursor: &mut DrawCursor<'_>,
+    ) -> RecExpr<OriginLang<L>>;
+}
+
+/// Draws root samples from an e-graph using a [`CountTable`].
+pub(super) struct GraphDrawer<'a, 'b, L: Language, N: Analysis<L>, C> {
+    counts: &'a C,
+    graph: &'b EGraph<L, N>,
+    root: Id,
+    weigher: Weigher,
+}
+
+impl<'a, 'b, L: Language, N: Analysis<L>, C> GraphDrawer<'a, 'b, L, N, C> {
+    pub(super) fn new(
+        counts: &'a C,
+        graph: &'b EGraph<L, N>,
+        root: Id,
+        weigher: Weigher,
+    ) -> Self {
+        Self {
+            counts,
+            graph,
+            root: graph.find(root),
+            weigher,
+        }
+    }
+}
+
+impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Drawer<L> for GraphDrawer<'_, '_, L, N, C> {
+    fn root_histogram(&self) -> Option<&HashMap<usize, BigUint>> {
+        self.counts.root_histogram(self.root)
+    }
+
+    fn draw_next(
+        &self,
+        size: usize,
+        sampled: &mut SampledTrie,
+        rng: &mut ChaCha8Rng,
+    ) -> RecExpr<OriginLang<L>> {
+        let mut cursor = DrawCursor::new(sampled, rng);
+        self.counts
+            .draw_root(self.graph, self.root, size, self.weigher, &mut cursor)
+    }
+}
+
+/// Final e-graph and count tables for sample construction.
+///
+/// Construction consumes [`crate::eqsat::EqsatResult`] and discards its run metadata.
+pub struct Package<L: Language, N: Analysis<L>, C> {
+    egraph: EGraph<L, N>,
+    counts: C,
+    root: Id,
+}
+
+impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Package<L, N, C> {
+    pub(super) fn build_with<F>(
+        egraph: EGraph<L, N>,
+        root: Id,
+        count_fn: F,
+    ) -> Result<(usize, Self), BigUint>
+    where
+        F: FnOnce(&EGraph<L, N>, Id) -> Result<(usize, C), BigUint>,
+    {
+        let root = egraph.find(root);
+        let (max_size, counts) = count_fn(&egraph, root)?;
+        counts.root_histogram(root).ok_or(BigUint::ZERO)?;
+        Ok((
+            max_size,
+            Self {
+                egraph,
+                counts,
+                root,
+            },
+        ))
+    }
+}
+
+impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> SamplePackage<L> for Package<L, N, C> {
+    /// Root-term counts by size.
+    ///
+    /// # Panics
+    ///
+    /// Panics if package construction violated its root-histogram invariant.
+    fn root_histogram(&self) -> &HashMap<usize, BigUint> {
+        self.counts
+            .root_histogram(self.root)
+            .expect("root histogram present iff build returned Some")
+    }
+
+    fn draw_samples(
+        &self,
+        count: usize,
+        policy: Policy,
+        seed: [u64; 2],
+    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
+        GraphDrawer::new(&self.counts, &self.egraph, self.root, policy.into())
+            .draw_for_policy(count, policy, seed)
+    }
+}
 
 /// Draws size-targeted root samples from an e-graph.
 trait Drawer<L: Language> {
@@ -213,4 +324,63 @@ where
     let next_rest = cursor.active_rest(active_rest);
     drawn.push(draw_child(init.len(), remaining, next_rest, cursor));
     drawn
+}
+
+#[cfg(test)]
+pub(super) mod test_helpers {
+    use egg::{EGraph, Id, Language};
+
+    use crate::eqsat::EqsatResult;
+    use crate::langs::math::{self, Math};
+
+    /// Build `Add([a1 == a2, b1 == b2 == b3])` (6 distinct terms of size 3).
+    pub(super) fn ab_add_graph() -> (EGraph<Math, ()>, Id) {
+        let mut graph = EGraph::<Math, ()>::new(());
+        let a1 = graph.add(math::sym("a1"));
+        let a2 = graph.add(math::sym("a2"));
+        graph.union(a1, a2);
+        let b1 = graph.add(math::sym("b1"));
+        let b2 = graph.add(math::sym("b2"));
+        let b3 = graph.add(math::sym("b3"));
+        graph.union(b1, b2);
+        graph.union(b1, b3);
+        let root = graph.add(Math::Add([a1, b1]));
+        graph.rebuild();
+        (graph, root)
+    }
+
+    /// Build an [`EqsatResult`] by recording the boundary after `build_prev`
+    /// and then applying `mutate_curr` before rebuilding.
+    pub(super) fn eqsat_result_from_boundary<L: Language, S>(
+        build_prev: impl FnOnce(&mut EGraph<L, ()>) -> (Id, S),
+        mutate_curr: impl FnOnce(&mut EGraph<L, ()>, Id, S),
+    ) -> EqsatResult<L, ()> {
+        let mut graph = EGraph::<L, ()>::new(());
+        graph.enable_union_event_recording();
+        let (root, state) = build_prev(&mut graph);
+        graph.rebuild();
+        let prev_raw_node_count = graph.nodes().len();
+        let prev_union_event_count = graph.union_event_count();
+
+        mutate_curr(&mut graph, root, state);
+        graph.rebuild();
+
+        EqsatResult::new_for_tests(graph, root, prev_raw_node_count, prev_union_event_count)
+    }
+
+    /// Build the cyclic `a == (+ a b)` result whose previous boundary is the
+    /// un-unioned graph (`a`, `b`, `(+ a b)`).
+    pub(super) fn cyclic_add_eqsat_result() -> EqsatResult<Math, ()> {
+        eqsat_result_from_boundary(
+            |curr| {
+                let a = curr.add(math::sym("a"));
+                let b = curr.add(math::sym("b"));
+                let apb = curr.add(Math::Add([a, b]));
+                (apb, a)
+            },
+            |curr, apb, a| {
+                curr.union(a, apb);
+            },
+        )
+    }
 }

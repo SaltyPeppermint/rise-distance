@@ -3,11 +3,9 @@
 use egg::{Id, Language, UnionEvent};
 
 #[cfg(test)]
-use egg::{Analysis, EGraph, RecExpr};
+use egg::{Analysis, EGraph};
 use foldhash::fast::FixedState;
 
-#[cfg(test)]
-use crate::origin::OriginLang;
 use crate::utils::{DenseUnionFind, HashMap};
 
 /// Opaque canonical class identifier from the previous e-graph boundary.
@@ -96,42 +94,6 @@ impl<L: Language> PrevIndex<L> {
 
         Self { memo }
     }
-
-    #[cfg(test)]
-    pub(crate) fn lookup_expr(&self, expr: &RecExpr<L>) -> Option<PrevId> {
-        let mut ids: Vec<PrevId> = Vec::with_capacity(expr.len());
-        for node in expr {
-            let node = node
-                .clone()
-                .map_children(|child| ids[usize::from(child)].raw());
-            ids.push(self.lookup(node)?);
-        }
-        ids.last().copied()
-    }
-
-    /// Whether an origin-annotated expression existed at the indexed
-    /// boundary. Origins are deliberately ignored: previous membership is a
-    /// property of the lowered language expression.
-    #[cfg(test)]
-    pub(crate) fn contains_origin_expr(&self, expr: &RecExpr<OriginLang<L>>) -> bool {
-        let mut ids: Vec<Option<PrevId>> = Vec::with_capacity(expr.as_ref().len());
-        for node in expr.as_ref() {
-            if node
-                .children()
-                .iter()
-                .any(|&child| ids[usize::from(child)].is_none())
-            {
-                ids.push(None);
-                continue;
-            }
-            let lowered = node
-                .inner()
-                .clone()
-                .map_children(|child| ids[usize::from(child)].unwrap().raw());
-            ids.push(self.lookup(lowered));
-        }
-        ids.last().is_some_and(Option::is_some)
-    }
 }
 
 impl<L: Language> PreviousLookup<L> for PrevIndex<L> {
@@ -173,10 +135,6 @@ mod tests {
             graph.union_events(),
         );
 
-        assert_eq!(
-            index.lookup_expr(&"a".parse().unwrap()),
-            Some(index.lookup(math::sym("a")).unwrap())
-        );
         assert_eq!(
             index.lookup(Math::Ln(index.lookup(math::sym("a")).unwrap().raw())),
             index.lookup(Math::Ln(index.lookup(math::sym("b")).unwrap().raw()))
@@ -238,31 +196,5 @@ mod tests {
             before + 1,
             "the explanation-only raw representative must be logged"
         );
-    }
-
-    #[test]
-    fn origin_membership_ignores_origins_and_rejects_new_children() {
-        let mut graph = EGraph::<Math, ()>::new(());
-        graph.enable_union_event_recording();
-        let a = graph.add(math::sym("a"));
-        let fa = graph.add(Math::Ln(a));
-        graph.rebuild();
-        let index = PrevIndex::from_union_history(
-            graph.nodes(),
-            graph.nodes().len(),
-            graph.union_event_count(),
-            graph.union_events(),
-        );
-
-        let old = RecExpr::from(vec![
-            OriginLang::new(math::sym("a"), Id::from(999)),
-            OriginLang::new(Math::Ln(Id::from(0)), Id::from(998)),
-        ]);
-        let new = RecExpr::from(vec![
-            OriginLang::new(math::sym("b"), a),
-            OriginLang::new(Math::Ln(Id::from(0)), fa),
-        ]);
-        assert!(index.contains_origin_expr(&old));
-        assert!(!index.contains_origin_expr(&new));
     }
 }

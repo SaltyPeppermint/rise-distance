@@ -75,31 +75,11 @@ fn rec_contains<L: Language, A: Analysis<L>>(
         }
         SketchLang::Contains(sid) => {
             let contained_matched = rec_contains(s_nodes, *sid, egraph, memo);
-
-            let mut data = egraph
-                .classes()
-                .map(|eclass| (eclass.id, contained_matched.contains(&eclass.id)))
-                .collect();
-
-            SatisfiesContainsAnalysis.one_shot_analysis(egraph, &mut data);
-
-            data.iter()
-                .filter_map(|(id, is_match)| is_match.then_some(*id))
-                .collect()
+            propagate_contains(egraph, &contained_matched, SatisfiesContainsAnalysis)
         }
         SketchLang::OnlyContains(sid) => {
             let contained_matched = rec_contains(s_nodes, *sid, egraph, memo);
-
-            let mut data = egraph
-                .classes()
-                .map(|eclass| (eclass.id, contained_matched.contains(&eclass.id)))
-                .collect();
-
-            SatisfiesOnlyContainsAnalysis.one_shot_analysis(egraph, &mut data);
-
-            data.iter()
-                .filter_map(|(id, is_match)| is_match.then_some(*id))
-                .collect()
+            propagate_contains(egraph, &contained_matched, SatisfiesOnlyContainsAnalysis)
         }
         SketchLang::Or(sids) => {
             let matches = sids
@@ -116,6 +96,26 @@ fn rec_contains<L: Language, A: Analysis<L>>(
 
     memo.insert(s_index, result.clone());
     result
+}
+
+fn propagate_contains<L, A, S>(
+    egraph: &EGraph<L, A>,
+    contained_matched: &HashSet<Id>,
+    mut analysis: S,
+) -> HashSet<Id>
+where
+    L: Language,
+    A: Analysis<L>,
+    S: SemiLatticeAnalysis<L, A, Data = bool>,
+{
+    let mut data = egraph
+        .classes()
+        .map(|eclass| (eclass.id, contained_matched.contains(&eclass.id)))
+        .collect();
+    analysis.one_shot_analysis(egraph, &mut data);
+    data.into_iter()
+        .filter_map(|(id, is_match)| is_match.then_some(id))
+        .collect()
 }
 
 #[cfg(test)]

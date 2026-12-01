@@ -6,8 +6,9 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
-use super::budgets::{self, MinSizes, ReachableSummary, RootBudgets};
-use super::{LayerTable, whole};
+use super::budgets::{self, ReachableSummary, RootBudgets, SizeScan};
+use super::whole::WholeScan;
+use super::LayerTable;
 use crate::previous::{PrevId, PreviousLookup};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::{HashMap, HashSet};
@@ -27,7 +28,7 @@ type JointTable = HashMap<(Id, PrevId), HashMap<usize, BigUint>>;
 
 /// Joint and novel counts plus previous-node matches.
 #[derive(Debug)]
-pub(crate) struct NovelTermCount {
+pub struct NovelTermCount {
     /// Shared extraction counts by class pair and size.
     joint: JointTable,
 
@@ -40,6 +41,106 @@ pub(crate) struct NovelTermCount {
     /// Novel extraction counts by current class and size.
     /// `data[c][s] = whole[c][s] - sum_pc joint[(c, pc)][s]`.
     data: HashMap<Id, HashMap<usize, BigUint>>,
+}
+
+struct NovelScan<'a, L: Language, N: Analysis<L>> {
+    curr: &'a EGraph<L, N>,
+    matches: NodeMatches,
+    whole: WholeScan<'a, L, N>,
+    joint: LayerTable<(Id, PrevId), (Id, usize, usize)>,
+}
+
+impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
+    /// Advance `joint` by one size layer directly over `matches`, returning the
+    /// total non-novel count at `(budgets.root(), size)`.
+    fn step_joint(&mut self, budgets: &RootBudgets<'_>, size: usize) -> BigUint {
+        assert!(self.curr.clean);
+        let total = size - 1;
+        // Collect per-match contributions into a flat Vec before publishing so
+        // `joint.data` reads finish first. If many matches share one `(c, pc)` at
+        // the same size, their counts stay live until merged below (switch back to
+        // a per-layer `HashMap` if that transient overhead ever matters).
+        let layer = self
+            .matches
+            .iter()
+            .filter(|&(&(c, _), _)| budgets.budget(c).is_some_and(|budget| size <= budget))
+            .flat_map(|(&(c, idx), ms)| {
+                let curr_children = self.curr[c].nodes[idx].children();
+                debug_assert!(
+                    curr_children
+                        .iter()
+                        .all(|&child| self.curr.find(child) == child)
+                );
+                ms.iter().enumerate().map(move |(match_idx, m)| {
+                    let children = curr_children
+                        .iter()
+                        .copied()
+                        .zip(m.prev_children.iter().copied())
+                        .collect::<SmallVec<[_; INLINE_ARITY]>>();
+                    (c, idx, match_idx, m.prev_class, children)
+                })
+            })
+            .filter_map(|(c, idx, match_idx, pc, children)| {
+                let count = self
+                    .joint
+                    .node_count((c, idx, match_idx), &children, total)?;
+                Some(((c, pc), count))
+            })
+            .collect::<Vec<_>>();
+
+        let root = budgets.root();
+        let mut root_non_novel = BigUint::ZERO;
+        for ((c, pc), count) in layer {
+            if c == root {
+                root_non_novel += &count;
+            }
+            self.joint
+                .data
+                .entry((c, pc))
+                .or_default()
+                .entry(size)
+                .and_modify(|acc| *acc += &count)
+                .or_insert(count);
+        }
+        root_non_novel
+    }
+}
+
+impl<L: Language, N: Analysis<L>> SizeScan for NovelScan<'_, L, N> {
+    type Pruned = (
+        HashMap<Id, HashMap<usize, BigUint>>,
+        JointTable,
+        NodeMatches,
+    );
+    type Output = NovelTermCount;
+
+    fn step(&mut self, budgets: &RootBudgets<'_>, size: usize) -> Option<BigUint> {
+        let whole_count = self.whole.step(budgets, size);
+        let root_non_novel = self.step_joint(budgets, size);
+
+        let whole_count = whole_count?;
+        debug_assert!(whole_count >= root_non_novel);
+        let novel = whole_count - root_non_novel;
+        (novel != BigUint::ZERO).then_some(novel)
+    }
+
+    fn prune(mut self, final_budgets: &RootBudgets<'_>) -> Self::Pruned {
+        let whole_data = self.whole.prune(final_budgets);
+        let mut joint_data = self.joint.into_data();
+        self.matches.retain(|&(c, idx), _| {
+            self.curr[c]
+                .nodes
+                .get(idx)
+                .is_some_and(|node| final_budgets.node_fits(self.curr, c, node))
+        });
+        self.matches.shrink_to_fit();
+        final_budgets.prune_histograms(&mut joint_data, |(c, _)| c);
+        (whole_data, joint_data, self.matches)
+    }
+
+    fn finish((whole_data, joint_data, matches): Self::Pruned) -> Self::Output {
+        NovelTermCount::assemble(whole_data, joint_data, matches)
+    }
 }
 
 impl NovelTermCount {
@@ -73,79 +174,59 @@ impl NovelTermCount {
         P: PreviousLookup<L>,
         F: Fn() -> P,
     {
-        let root = curr.find(root);
-        let min_sizes = MinSizes::new(curr);
-        let root_min = min_sizes.get(root);
-        let summary = budgets::reachable_summary(curr, root);
-        let threshold = BigUint::from(min_extractable);
-        let mut last_term_count = BigUint::ZERO;
+        budgets::search_min_size(
+            curr,
+            root,
+            initial_step,
+            min_extractable,
+            |try_budgets, summary| {
+                // TODO: Check whether dropping and rebuilding `prev` on every retry
+                // is necessary for peak memory and whether it impacts performance too much.
+                let prev = make_prev();
+                let (matches, all_unchanged) =
+                    enumerate_matches(curr, &prev, try_budgets, summary);
+                drop(prev);
 
-        for try_cap in budgets::doubling_caps(root_min, summary.max_size, initial_step) {
-            let try_budgets = min_sizes.budgets_for(curr, root, try_cap);
-            // TODO: Check whether dropping and rebuilding `prev` on every retry
-            // is necessary for peak memory and whether it impacts performance too much.
-            let prev = make_prev();
-            let (mut matches, all_unchanged) =
-                enumerate_matches(curr, &prev, &try_budgets, summary);
-            drop(prev);
-
-            if all_unchanged {
-                return Err(BigUint::ZERO);
-            }
-
-            let mut whole = LayerTable::new();
-            let mut joint = LayerTable::new();
-
-            let mut term_count = BigUint::ZERO;
-            for size in 1..=try_budgets.limit() {
-                whole::step(curr, &try_budgets, &mut whole, size);
-                let root_non_novel = step_joint(curr, &matches, &try_budgets, &mut joint, size);
-
-                let Some(whole_count) = whole.data.get(&root).and_then(|hist| hist.get(&size))
-                else {
-                    continue;
-                };
-                debug_assert!(*whole_count >= root_non_novel);
-                let novel = whole_count - root_non_novel;
-
-                if novel != BigUint::ZERO {
-                    term_count += novel;
-                    if term_count >= threshold {
-                        let mut whole_data = whole.into_data();
-                        let mut joint_data = joint.into_data();
-                        drop(try_budgets);
-                        let final_budgets = min_sizes.budgets_for(curr, root, size);
-                        prune_matches(curr, &mut matches, &final_budgets);
-                        final_budgets.prune_histograms(&mut whole_data, |c| c);
-                        final_budgets.prune_histograms(&mut joint_data, |(c, _)| c);
-                        drop(final_budgets);
-                        drop(min_sizes);
-                        return Ok((size, Self::assemble(whole_data, joint_data, matches)));
-                    }
-                }
-            }
-            last_term_count = term_count;
-        }
-
-        Err(last_term_count)
+                (!all_unchanged).then(|| NovelScan {
+                    curr,
+                    matches,
+                    whole: WholeScan::new(curr),
+                    joint: LayerTable::new(),
+                })
+            },
+        )
     }
 
     fn assemble(
-        whole: HashMap<Id, HashMap<usize, BigUint>>,
+        mut whole: HashMap<Id, HashMap<usize, BigUint>>,
         joint: JointTable,
         matches: NodeMatches,
     ) -> Self {
         let mut cover: HashMap<Id, Vec<PrevId>> = HashMap::default();
-        for &(c, pc) in joint.keys() {
+        // No double-counting: `prev.lookup(t)` is unique once prev is rebuilt, so
+        // each non-novel term contributes to exactly one `(c, pc)` pair and
+        // `sum_pc joint[(c, pc)][s] <= whole[c][s]` always.
+        for (&(c, pc), hist) in &joint {
             cover.entry(c).or_default().push(pc);
+            if let Some(whole_hist) = whole.get_mut(&c) {
+                for (size, count) in hist {
+                    if let Some(total) = whole_hist.get_mut(size) {
+                        debug_assert!(*total >= *count);
+                        *total -= count;
+                    }
+                }
+            }
         }
-        let data = derive_novel(whole, &joint);
+        whole.retain(|_, hist| {
+            hist.retain(|_, count| *count != BigUint::ZERO);
+            !hist.is_empty()
+        });
 
         Self {
             joint,
             cover,
             matches,
-            data,
+            data: whole,
         }
     }
 
@@ -247,106 +328,6 @@ fn enumerate_matches<L: Language, N: Analysis<L>, P: PreviousLookup<L>>(
         && cover.len() == summary.classes
         && cover.values().all(|pcs| pcs.len() == 1);
     (matches, all_unchanged)
-}
-
-/// Tighten cap-scoped matches to a smaller final root budget.
-fn prune_matches<L: Language, N: Analysis<L>>(
-    egraph: &EGraph<L, N>,
-    matches: &mut NodeMatches,
-    budgets: &RootBudgets<'_>,
-) {
-    matches.retain(|&(c, idx), _| {
-        egraph[c]
-            .nodes
-            .get(idx)
-            .is_some_and(|node| budgets.node_fits(egraph, c, node))
-    });
-    matches.shrink_to_fit();
-}
-
-// ============================================================================
-// Phase 2: joint counts, layered by size.
-// ============================================================================
-
-/// Advance `joint` by one size layer directly over `matches`, returning the
-/// total non-novel count at `(budgets.root(), size)`.
-fn step_joint<L: Language, N: Analysis<L>>(
-    curr: &EGraph<L, N>,
-    matches: &NodeMatches,
-    budgets: &RootBudgets<'_>,
-    joint: &mut LayerTable<(Id, PrevId), (Id, usize, usize)>,
-    size: usize,
-) -> BigUint {
-    assert!(curr.clean);
-    let total = size - 1;
-    // Collect per-match contributions into a flat Vec before publishing so
-    // `joint.data` reads finish first. If many matches share one `(c, pc)` at
-    // the same size, their counts stay live until merged below (switch back to
-    // a per-layer `HashMap` if that transient overhead ever matters).
-    let layer = matches
-        .iter()
-        .filter(|&(&(c, _), _)| budgets.budget(c).is_some_and(|budget| size <= budget))
-        .flat_map(|(&(c, idx), ms)| {
-            let curr_children = curr[c].nodes[idx].children();
-            debug_assert!(curr_children.iter().all(|&child| curr.find(child) == child));
-            ms.iter().enumerate().map(move |(match_idx, m)| {
-                let children = curr_children
-                    .iter()
-                    .copied()
-                    .zip(m.prev_children.iter().copied())
-                    .collect::<SmallVec<[_; INLINE_ARITY]>>();
-                (c, idx, match_idx, m.prev_class, children)
-            })
-        })
-        .filter_map(|(c, idx, match_idx, pc, children)| {
-            let count = joint.node_count((c, idx, match_idx), &children, total)?;
-            Some(((c, pc), count))
-        })
-        .collect::<Vec<_>>();
-
-    let root = budgets.root();
-    let mut root_non_novel = BigUint::ZERO;
-    for ((c, pc), count) in layer {
-        if c == root {
-            root_non_novel += &count;
-        }
-        joint
-            .data
-            .entry((c, pc))
-            .or_default()
-            .entry(size)
-            .and_modify(|acc| *acc += &count)
-            .or_insert(count);
-    }
-    root_non_novel
-}
-
-// ============================================================================
-// Phase 3: derive novel histograms in place.
-// ============================================================================
-
-fn derive_novel(
-    mut whole: HashMap<Id, HashMap<usize, BigUint>>,
-    joint: &JointTable,
-) -> HashMap<Id, HashMap<usize, BigUint>> {
-    // No double-counting: `prev.lookup(t)` is unique once prev is rebuilt, so
-    // each non-novel term contributes to exactly one `(c, pc)` pair and
-    // `sum_pc joint[(c, pc)][s] <= whole[c][s]` always.
-    for ((c, _pc), hist) in joint {
-        if let Some(whole_hist) = whole.get_mut(c) {
-            for (size, count) in hist {
-                if let Some(total) = whole_hist.get_mut(size) {
-                    debug_assert!(*total >= *count);
-                    *total -= count;
-                }
-            }
-        }
-    }
-    whole.retain(|_, hist| {
-        hist.retain(|_, count| *count != BigUint::ZERO);
-        !hist.is_empty()
-    });
-    whole
 }
 
 #[cfg(test)]
@@ -460,8 +441,8 @@ mod tests {
         curr.rebuild();
         let prev = curr.clone();
 
-        let min_sizes = MinSizes::new(&curr);
-        let budgets = min_sizes.budgets_for(&curr, root, 3);
+        let min_sizes = budgets::min_sizes(&curr);
+        let budgets = RootBudgets::new(&curr, root, 3, &min_sizes);
         let summary = budgets::reachable_summary(&curr, root);
         let (matches, all_unchanged) = enumerate_matches(&curr, &prev, &budgets, summary);
         assert!(all_unchanged);
@@ -479,42 +460,13 @@ mod tests {
         curr.rebuild();
         let prev = curr.clone();
 
-        let min_sizes = MinSizes::new(&curr);
-        let budgets = min_sizes.budgets_for(&curr, root, 2);
+        let min_sizes = budgets::min_sizes(&curr);
+        let budgets = RootBudgets::new(&curr, root, 2, &min_sizes);
         let summary = budgets::reachable_summary(&curr, root);
         let (matches, _) = enumerate_matches(&curr, &prev, &budgets, summary);
 
         assert!(!matches.keys().any(|(c, _)| *c == curr.find(unreachable)));
         assert!(!matches.keys().any(|(c, _)| *c == curr.find(b)));
-    }
-
-    #[test]
-    fn final_pruning_removes_oversized_node_matches() {
-        let mut curr = EGraph::<Math, ()>::new(());
-        let a = curr.add(math::sym("a"));
-        let ln = curr.add(Math::Ln(a));
-        let oversized = curr.add(Math::Sqrt(ln));
-        curr.rebuild();
-        let prev = curr.clone();
-        curr.union(a, oversized);
-        curr.rebuild();
-        let root = curr.find(a);
-
-        let min_sizes = MinSizes::new(&curr);
-        let cap_budgets = min_sizes.budgets_for(&curr, root, 3);
-        let summary = budgets::reachable_summary(&curr, root);
-        let (mut matches, _) = enumerate_matches(&curr, &prev, &cap_budgets, summary);
-        let before = matches.values().map(Vec::len).sum::<usize>();
-        let final_budgets = min_sizes.budgets_for(&curr, root, 1);
-        prune_matches(&curr, &mut matches, &final_budgets);
-        let after = matches.values().map(Vec::len).sum::<usize>();
-
-        assert!(before > after);
-        assert!(matches.keys().all(|&(c, idx)| final_budgets.node_fits(
-            &curr,
-            c,
-            &curr[c].nodes[idx]
-        )));
     }
 
     #[test]
@@ -528,8 +480,8 @@ mod tests {
         curr.rebuild();
         let root = curr.find(a);
 
-        let min_sizes = MinSizes::new(&curr);
-        let budgets = min_sizes.budgets_for(&curr, root, 1);
+        let min_sizes = budgets::min_sizes(&curr);
+        let budgets = RootBudgets::new(&curr, root, 1, &min_sizes);
         let summary = budgets::reachable_summary(&curr, root);
         let (matches, all_unchanged) = enumerate_matches(&curr, &prev, &budgets, summary);
         assert!(!all_unchanged);

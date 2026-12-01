@@ -39,7 +39,7 @@ impl<'a> Choice<'a> {
 
 /// Local selection distribution over feasible derivation choices.
 #[derive(Clone, Copy)]
-pub(super) enum Weigher {
+pub enum Weigher {
     Uniform,
     Count,
 }

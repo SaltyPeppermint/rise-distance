@@ -15,13 +15,12 @@ size and finds the smallest size with at least `min_extractable` novel terms.
 are used to draw novel terms directly without rejection.
 
 > **Prerequisite:** Read [Counting terms in an e-graph](egraph_counting.md)
-> first — frontier counting reuses `LayerTable`, `MinSizes`, `RootBudgets`,
-> `ReachableSummary`, and `doubling_caps`.
+> first — frontier counting reuses `LayerTable`, `RootBudgets`,
+> `ReachableSummary`, and `search_min_size`.
 >
 > **Where the code lives:**
 > - [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) —
->   `NovelTermCount`, `NodeMatch`, `enumerate_matches`, `step_joint`,
->   `prune_matches`, `derive_novel`
+>   `NovelTermCount`, `NovelScan`, `NodeMatch`, `enumerate_matches`
 > - [`src/previous.rs`](../src/previous.rs) — `PrevId`, `PrevIndex`,
 >   `PreviousLookup` (replaying union history to index `prev`)
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
@@ -85,12 +84,12 @@ Just like whole-graph counting, we don't know the winning size in advance, so
 we grow `try_cap` geometrically from `min(root)`:
 
 ```text
-min_sizes = MinSizes::new(curr)              // computed once, reused throughout
-root_min  = min_sizes.get(root)
-summary   = reachable_summary(curr, root)    // exact acyclic max_size + reachable counts
+mins     = min_sizes(curr)                   // computed once, reused throughout
+root_min = mins[root]
+summary  = reachable_summary(curr, root)     // exact acyclic max_size + reachable counts
 
 for try_cap in doubling_caps(root_min, summary.max_size, initial_step):
-    try_budgets = min_sizes.budgets_for(curr, root, try_cap)
+    try_budgets = RootBudgets::new(curr, root, try_cap, &mins)
 
     // Phase 1: Match budgeted curr e-nodes against prev, then drop prev.
     prev = make_prev()
@@ -102,17 +101,20 @@ for try_cap in doubling_caps(root_min, summary.max_size, initial_step):
     // Phase 2: Step whole and joint LayerTables together, size by size.
     term_count = 0
     for s in 1..=try_budgets.limit():
-        whole::step(curr, &try_budgets, &mut whole, s)
-        root_non_novel = step_joint(curr, &matches, &try_budgets, &mut joint, s)
+        whole_count    = whole.step(&try_budgets, s)
+        root_non_novel = step_joint(&try_budgets, s)
         novel = whole(root, s) - root_non_novel
         term_count += novel
 
         if term_count >= min_extractable:
             // Phase 3: Prune in place to winning size `s` and assemble.
-            final_budgets = min_sizes.budgets_for(curr, root, s)
-            prune_matches(curr, &mut matches, &final_budgets)
+            drop(try_budgets)
+            final_budgets = RootBudgets::new(curr, root, s, &mins)
+            prune matches whose e-node no longer satisfies `final_budgets.node_fits`
             final_budgets.prune_histograms(&mut whole, |c| c)
             final_budgets.prune_histograms(&mut joint, |(c, _)| c)
+            drop(final_budgets)
+            drop(mins)
             return Ok((s, NovelTermCount::assemble(whole, joint, matches)))
 
 return Err(last_term_count)
@@ -234,11 +236,11 @@ Because the winning size `s` can be smaller than `try_cap`, `matches`, `whole`,
 and `joint` may contain classes, nodes, or histogram entries that are
 unreachable at size `s`.
 
-Before returning, `NovelTermCount::build` computes
-`final_budgets = min_sizes.budgets_for(curr, root, s)` and tightens everything
+Before returning, `search_min_size` computes
+`final_budgets = RootBudgets::new(curr, root, s, &mins)` and tightens everything
 in place (no second DP pass):
 
-1. `prune_matches` drops any match whose class is outside `final_budgets` or
+1. `NovelScan::prune` drops any match whose class is outside `final_budgets` or
    whose e-node no longer satisfies `node_fits`.
 2. `final_budgets.prune_histograms` drops out-of-budget classes and entries
    `> budget(c)` from both `whole` and `joint`.
