@@ -6,9 +6,9 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
+use super::LayerTable;
 use super::budgets::{self, ReachableSummary, RootBudgets, SizeScan};
 use super::whole::WholeScan;
-use super::LayerTable;
 use crate::previous::{PrevId, PreviousLookup};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::{HashMap, HashSet};
@@ -183,8 +183,7 @@ impl NovelTermCount {
                 // TODO: Check whether dropping and rebuilding `prev` on every retry
                 // is necessary for peak memory and whether it impacts performance too much.
                 let prev = make_prev();
-                let (matches, all_unchanged) =
-                    enumerate_matches(curr, &prev, try_budgets, summary);
+                let (matches, all_unchanged) = enumerate_matches(curr, &prev, try_budgets, summary);
                 drop(prev);
 
                 (!all_unchanged).then(|| NovelScan {

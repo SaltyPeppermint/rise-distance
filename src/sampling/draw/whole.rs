@@ -1,14 +1,14 @@
-use egg::{Analysis, EGraph, Id, Language, RecExpr};
+use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
 use crate::eqsat::EqsatResult;
-use crate::origin::OriginLang;
+use crate::origin::{Guide, GuideBuilder};
 use crate::sampling::count::whole::{self, ClassHistograms};
 use crate::sampling::draw::{self, CountTable, DrawCursor, Package};
 use crate::sampling::weigher::{Choice, Weigher};
 use crate::sampling::{self, INLINE_ARITY};
-use crate::utils::{self, HashMap};
+use crate::utils::HashMap;
 
 struct WholeContext<'a, 'b, L: Language, N: Analysis<L>> {
     counts: &'a ClassHistograms,
@@ -32,7 +32,8 @@ impl<L: Language, N: Analysis<L>> WholeContext<'_, '_, L, N> {
         size: usize,
         rest_total: Option<&BigUint>,
         cursor: &mut DrawCursor<'_>,
-    ) -> RecExpr<OriginLang<L>> {
+        out: &mut GuideBuilder<L>,
+    ) -> Id {
         let canon_id = self.graph.find(id);
         let eclass = &self.graph[canon_id];
         let child_budget = size - 1;
@@ -58,18 +59,24 @@ impl<L: Language, N: Analysis<L>> WholeContext<'_, '_, L, N> {
         cursor.step(*pick_idx);
         let pick = &eclass.nodes[*pick_idx];
         let children_ids = pick.children();
-        let children = draw::draw_children(
+        let child_ids = draw::draw_children(
             self.weigher,
             hists,
             child_budget,
             active_rest,
             cursor,
             |i, child_size, child_rest, cur| {
-                self.construct(children_ids[i], child_size, child_rest, cur)
+                self.construct(children_ids[i], child_size, child_rest, cur, out)
             },
         );
 
-        utils::stack_children(&children, OriginLang::new(pick.clone(), canon_id))
+        let mut i = 0;
+        let node = pick.clone().map_children(|_| {
+            let child = child_ids[i];
+            i += 1;
+            child
+        });
+        out.push(node, canon_id)
     }
 }
 
@@ -85,13 +92,15 @@ impl<L: Language, N: Analysis<L>> CountTable<L, N> for ClassHistograms {
         size: usize,
         weigher: Weigher,
         cursor: &mut DrawCursor<'_>,
-    ) -> RecExpr<OriginLang<L>> {
+    ) -> Guide<L> {
+        let mut out = GuideBuilder::with_capacity(size);
         WholeContext {
             counts: self,
             graph,
             weigher,
         }
-        .construct(root, size, Some(&BigUint::ONE), cursor)
+        .construct(root, size, Some(&BigUint::ONE), cursor, &mut out);
+        out.finish()
     }
 }
 
@@ -130,7 +139,6 @@ impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
 mod tests {
     use super::*;
     use crate::langs::math::{self, Math};
-    use crate::origin;
     use crate::sampling::draw::{Drawer, DrawingError, GraphDrawer, SamplePackage, test_helpers};
     use Weigher::{Count, Uniform};
 
@@ -191,7 +199,7 @@ mod tests {
 
         for s in 0..50_u64 {
             let terms = drawer.draw_batch(&[(1, 1)], [s, 0]).unwrap();
-            let term = origin::lower(terms[0].clone()).to_string();
+            let term = terms[0].expr().to_string();
             assert!(term == "a" || term == "b", "got unexpected: {term}");
         }
     }
@@ -332,7 +340,7 @@ mod tests {
 
         let lowered = first
             .into_iter()
-            .map(|t| origin::lower(t).to_string())
+            .map(|t| t.expr().to_string())
             .collect::<crate::utils::HashSet<_>>();
         assert_eq!(lowered.len(), 28, "all 28 lowered terms must be distinct");
     }
@@ -405,7 +413,7 @@ mod tests {
 
         let lowered = count_terms
             .into_iter()
-            .map(|t| origin::lower(t).to_string())
+            .map(|t| t.expr().to_string())
             .collect::<crate::utils::HashSet<_>>();
         assert_eq!(lowered.len(), 24);
     }

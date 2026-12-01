@@ -187,7 +187,7 @@ async def run_samples(
     if not records:
         log(f"WARNING: samples found nothing for start term {row['start']!r}")
         return None
-    return {**row, "goals": records[0]["samples_s_expr"]}
+    return {**row, "goals": [s["expr"] for s in records[0]["samples"]]}
 
 
 async def run_attempt(

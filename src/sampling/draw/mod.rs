@@ -4,21 +4,22 @@ mod whole;
 
 use std::borrow::Borrow;
 
-use egg::{Analysis, EGraph, Id, Language, RecExpr};
+use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use rand_chacha::ChaCha8Rng;
 use thiserror::Error;
 
 use crate::cli::Policy;
-use crate::origin::OriginLang;
+use crate::origin::Guide;
 use crate::sampling;
 use crate::sampling::weigher::{Choice, Weigher};
 use crate::utils::{self, HashMap};
 
 pub use frontier::FrontierPackage;
-pub(super) use trie::DrawCursor;
 use trie::SampledTrie;
 pub use whole::WholePackage;
+
+pub(super) use trie::DrawCursor;
 
 /// Connects a count table (`ClassHistograms` or `NovelTermCount`) to
 /// [`Package`] and [`GraphDrawer`].
@@ -32,7 +33,7 @@ pub trait CountTable<L: Language, N: Analysis<L>>: Sized {
         size: usize,
         weigher: Weigher,
         cursor: &mut DrawCursor<'_>,
-    ) -> RecExpr<OriginLang<L>>;
+    ) -> Guide<L>;
 }
 
 /// Draws root samples from an e-graph using a [`CountTable`].
@@ -44,12 +45,7 @@ pub(super) struct GraphDrawer<'a, 'b, L: Language, N: Analysis<L>, C> {
 }
 
 impl<'a, 'b, L: Language, N: Analysis<L>, C> GraphDrawer<'a, 'b, L, N, C> {
-    pub(super) fn new(
-        counts: &'a C,
-        graph: &'b EGraph<L, N>,
-        root: Id,
-        weigher: Weigher,
-    ) -> Self {
+    pub(super) fn new(counts: &'a C, graph: &'b EGraph<L, N>, root: Id, weigher: Weigher) -> Self {
         Self {
             counts,
             graph,
@@ -64,12 +60,7 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Drawer<L> for GraphDrawer
         self.counts.root_histogram(self.root)
     }
 
-    fn draw_next(
-        &self,
-        size: usize,
-        sampled: &mut SampledTrie,
-        rng: &mut ChaCha8Rng,
-    ) -> RecExpr<OriginLang<L>> {
+    fn draw_next(&self, size: usize, sampled: &mut SampledTrie, rng: &mut ChaCha8Rng) -> Guide<L> {
         let mut cursor = DrawCursor::new(sampled, rng);
         self.counts
             .draw_root(self.graph, self.root, size, self.weigher, &mut cursor)
@@ -125,7 +116,7 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> SamplePackage<L> for Pack
         count: usize,
         policy: Policy,
         seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
+    ) -> Result<Vec<Guide<L>>, DrawingError> {
         GraphDrawer::new(&self.counts, &self.egraph, self.root, policy.into())
             .draw_for_policy(count, policy, seed)
     }
@@ -142,12 +133,7 @@ trait Drawer<L: Language> {
     ///
     /// Precondition: fewer than `root_histogram()[size]` terms have already
     /// been recorded in `sampled`.
-    fn draw_next(
-        &self,
-        size: usize,
-        sampled: &mut SampledTrie,
-        rng: &mut ChaCha8Rng,
-    ) -> RecExpr<OriginLang<L>>;
+    fn draw_next(&self, size: usize, sampled: &mut SampledTrie, rng: &mut ChaCha8Rng) -> Guide<L>;
 
     /// Draw the requested number of distinct root terms at each size, without
     /// replacement.
@@ -159,7 +145,7 @@ trait Drawer<L: Language> {
         &self,
         requests: &[(usize, u64)],
         seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
+    ) -> Result<Vec<Guide<L>>, DrawingError> {
         let hist = self.root_histogram();
         let feasible = requests.iter().all(|&(size, req)| {
             req == 0
@@ -199,7 +185,7 @@ trait Drawer<L: Language> {
     ///
     /// Panics if the root has no extractable terms under this drawer's
     /// constraints.
-    fn smallest(&self) -> RecExpr<OriginLang<L>> {
+    fn smallest(&self) -> Guide<L> {
         const SMALLEST_SEED: [u64; 2] = [0, 0];
 
         let size = *self
@@ -218,7 +204,7 @@ trait Drawer<L: Language> {
         count: usize,
         policy: Policy,
         seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError> {
+    ) -> Result<Vec<Guide<L>>, DrawingError> {
         if matches!(policy, Policy::Smallest) {
             return Ok(vec![self.smallest()]);
         }
@@ -257,7 +243,7 @@ pub trait SamplePackage<L: Language> {
         count: usize,
         policy: Policy,
         seed: [u64; 2],
-    ) -> Result<Vec<RecExpr<OriginLang<L>>>, DrawingError>;
+    ) -> Result<Vec<Guide<L>>, DrawingError>;
 
     fn root_histogram(&self) -> &HashMap<usize, BigUint>;
 }
@@ -265,18 +251,17 @@ pub trait SamplePackage<L: Language> {
 /// Draw each child subterm for a chosen production, splitting `child_budget`
 /// across children `0..arity - 1` via suffix convolutions and propagating
 /// residual trie capacity into each recursive call.
-pub(super) fn draw_children<L, H, F>(
+pub(super) fn draw_children<H, F>(
     weigher: Weigher,
     child_hists: &[H],
     child_budget: usize,
     active_rest: Option<&BigUint>,
     cursor: &mut DrawCursor<'_>,
     mut draw_child: F,
-) -> Vec<RecExpr<OriginLang<L>>>
+) -> Vec<Id>
 where
-    L: Language,
     H: Borrow<HashMap<usize, BigUint>>,
-    F: FnMut(usize, usize, Option<&BigUint>, &mut DrawCursor<'_>) -> RecExpr<OriginLang<L>>,
+    F: FnMut(usize, usize, Option<&BigUint>, &mut DrawCursor<'_>) -> Id,
 {
     let Some((last, init)) = child_hists.split_last() else {
         return Vec::new();

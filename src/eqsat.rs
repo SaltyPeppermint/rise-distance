@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use strum::Display;
 use thiserror::Error;
 
-use crate::origin::{self, OriginLang};
+use crate::origin::Guide;
 use crate::previous::PrevIndex;
-use crate::utils::{self, HashMap, HashSet};
+use crate::utils::{self, HashMap};
 
 /// Prefix of the machine-readable eqsat progress events written to stderr,
 /// to avoid confusion with human-intended logging
@@ -330,7 +330,7 @@ pub fn run_catching_panic<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
 ///
 /// Panics if `guides` is empty.
 pub fn guided<L: Language + 'static, N: Analysis<L> + Default>(
-    guides: &[RecExpr<OriginLang<L>>],
+    guides: &[Guide<L>],
     goal: &RecExpr<L>,
     rules: &[Rewrite<L, N>],
     eqsat: &EqsatConfig,
@@ -409,11 +409,10 @@ fn run_until_goal<L: Language + 'static, N: Analysis<L> + Default>(
 
 fn add_with_root_union<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
     mut runner: Runner<L, N, D>,
-    guides: &[RecExpr<OriginLang<L>>],
+    guides: &[Guide<L>],
 ) -> Runner<L, N, D> {
     for guide in guides {
-        let expr = origin::lower(guide.clone());
-        runner = runner.with_expr(&expr);
+        runner = runner.with_expr(guide.expr());
     }
 
     // Union all guide roots together before running
@@ -425,9 +424,9 @@ fn add_with_root_union<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
 
 fn add_with_full_union<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
     mut runner: Runner<L, N, D>,
-    guides: &[RecExpr<OriginLang<L>>],
+    guides: &[Guide<L>],
 ) -> Runner<L, N, D> {
-    let mut origin_to_new_ids = HashMap::default();
+    let mut origin_to_new_ids: HashMap<Id, Vec<Id>> = HashMap::default();
 
     for guide in guides {
         let new_root = add_uncanon_remember(&mut runner.egraph, guide, &mut origin_to_new_ids);
@@ -436,10 +435,9 @@ fn add_with_full_union<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
 
     // Union all nodes that shared an eclass in the original egraph
     for new_ids in origin_to_new_ids.values() {
-        let mut id_iter = new_ids.iter();
-        if let Some(first) = id_iter.next() {
-            for id in id_iter {
-                runner.egraph.union(*first, *id);
+        if let Some((&first, rest)) = new_ids.split_first() {
+            for &id in rest {
+                runner.egraph.union(first, id);
             }
         }
     }
@@ -448,26 +446,18 @@ fn add_with_full_union<L: Language, N: Analysis<L>, D: IterationData<L, N>>(
 
 fn add_uncanon_remember<L: Language, N: Analysis<L>>(
     graph: &mut EGraph<L, N>,
-    guide: &RecExpr<OriginLang<L>>,
-    origin_to_new_ids: &mut HashMap<Id, HashSet<Id>>,
+    guide: &Guide<L>,
+    origin_to_new_ids: &mut HashMap<Id, Vec<Id>>,
 ) -> Id {
-    fn rec<LL: Language, NN: Analysis<LL>>(
-        graph: &mut EGraph<LL, NN>,
-        guide: &RecExpr<OriginLang<LL>>,
-        origin_to_new_ids: &mut HashMap<Id, HashSet<Id>>,
-        id: Id,
-    ) -> Id {
-        let node = &guide[id]
-            .clone()
-            .map_children(|c_id| rec(graph, guide, origin_to_new_ids, c_id));
-        let new_id = graph.add_uncanonical(node.inner().clone());
-        origin_to_new_ids
-            .entry(node.origin())
-            .or_default()
-            .insert(new_id);
-        new_id
+    let nodes = guide.expr().as_ref();
+    let mut remap = Vec::with_capacity(nodes.len());
+    for (node, &origin) in nodes.iter().zip(guide.origins()) {
+        let mapped = node.clone().map_children(|c| remap[usize::from(c)]);
+        let new_id = graph.add_uncanonical(mapped);
+        remap.push(new_id);
+        origin_to_new_ids.entry(origin).or_default().push(new_id);
     }
-    rec(graph, guide, origin_to_new_ids, guide.root())
+    *remap.last().expect("guide expression is non-empty")
 }
 
 #[cfg(test)]
@@ -525,8 +515,34 @@ mod tests {
     }
 
     #[test]
+    fn guided_full_union_merges_shared_subterm_origins() {
+        // Two guides `(+ a c)` and `(+ b d)` whose left children share origin 1,
+        // right children share origin 2, and roots share origin 3.
+        // With no rewrite rules, `(+ a d)` is reachable iff internal origins are unioned.
+        let g1 = Guide::new(
+            "(+ a c)".parse::<RecExpr<Math>>().unwrap(),
+            vec![Id::from(1), Id::from(2), Id::from(3)],
+        );
+        let g2 = Guide::new(
+            "(+ b d)".parse::<RecExpr<Math>>().unwrap(),
+            vec![Id::from(1), Id::from(2), Id::from(3)],
+        );
+        let goal: RecExpr<Math> = "(+ a d)".parse().unwrap();
+        let config = EqsatConfig {
+            max_iters: 5,
+            max_nodes: 1000,
+            max_time: 60.0,
+            max_memory: None,
+            print_success_iters: false,
+        };
+
+        assert!(guided::<Math, ()>(&[g1.clone(), g2.clone()], &goal, &[], &config, true).is_ok());
+        assert!(guided::<Math, ()>(&[g1, g2], &goal, &[], &config, false).is_err());
+    }
+
+    #[test]
     fn verify_reachability_enforces_memory_limit() {
-        let guide: RecExpr<OriginLang<Math>> = "x".parse().unwrap();
+        let guide = Guide::new("x".parse().unwrap(), vec![Id::from(0)]);
         let goal = "definitely_unreachable".parse().unwrap();
         let config = EqsatConfig {
             max_iters: 100,

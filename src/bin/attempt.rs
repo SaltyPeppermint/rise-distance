@@ -3,8 +3,8 @@
 //!
 //! Stateless — no guide egraph replay or samples construction.
 //! `guided_search.py` spawns this once per attempt, passing `--goal` on argv
-//! and the start input on stdin: with `--is-guide`, a JSON array of
-//! origin-annotated [`OriginLang`] s-expressions; without `--is-guide`, a plain
+//! and the start input on stdin: with `--is-guide`, a JSON array of [`Guide`]
+//! objects (`{"expr": "...", "origins": [...]}`); without `--is-guide`, a plain
 //! s-expression for the unguided baseline.
 //! Prints the run's [`AttemptSummary`] as the `payload` of a [`Measured`] envelope.
 //!
@@ -27,15 +27,15 @@ use serde::Serialize;
 use rise_distance::cli::Measured;
 use rise_distance::eqsat::{self, AttemptError, EqsatConfig, RunStats};
 use rise_distance::langs::{Lang, math, prop};
-use rise_distance::origin::OriginLang;
+use rise_distance::origin::Guide;
 
 #[derive(Parser)]
 #[command(
     about = "Run one attempt: union a set of guides, saturate, report reachability",
     after_help = "\
-Reads the start input from stdin: with `--is-guide`, a JSON array of
-origin-annotated s-expressions; otherwise a plain s-expression. The result is
-printed as a JSON object.
+Reads the start input from stdin: with `--is-guide`, a JSON array of guide
+objects (`{\"expr\": \"...\", \"origins\": [...]}`); otherwise a plain
+s-expression. The result is printed as a JSON object.
 
 Example:
   echo 'x' | attempt --language math --goal '(+ x 0)' \\
@@ -86,15 +86,8 @@ where
         .unwrap_or_else(|e| panic!("Failed to parse goal term '{}': {e}", args.goal));
 
     let result = if args.is_guide {
-        let guide_strs: Vec<String> = serde_json::from_reader(BufReader::new(io::stdin().lock()))
+        let guides: Vec<Guide<L>> = serde_json::from_reader(BufReader::new(io::stdin().lock()))
             .unwrap_or_else(|e| panic!("Failed to parse start guides from stdin: {e}"));
-        let guides: Vec<RecExpr<OriginLang<L>>> = guide_strs
-            .iter()
-            .map(|s| {
-                s.parse()
-                    .unwrap_or_else(|e| panic!("Failed to parse guide '{s}': {e}"))
-            })
-            .collect();
         eqsat::guided(&guides, &goal, rules, &args.eqsat, args.full_union)
     } else {
         let start_str =

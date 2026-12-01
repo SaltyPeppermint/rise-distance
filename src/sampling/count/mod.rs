@@ -87,7 +87,11 @@ impl<K: Eq + Hash, N: Eq + Hash> LayerTable<K, N> {
                         head[j].insert(total, c);
                     }
                 }
-                Some(sampling::convolve_entry(data.get(first)?, &tables[0], total))
+                Some(sampling::convolve_entry(
+                    data.get(first)?,
+                    &tables[0],
+                    total,
+                ))
             },
         )
     }

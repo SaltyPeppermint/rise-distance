@@ -1,15 +1,15 @@
-use egg::{Analysis, EGraph, Id, Language, RecExpr};
+use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
 use crate::eqsat::EqsatResult;
-use crate::origin::OriginLang;
+use crate::origin::{Guide, GuideBuilder};
 use crate::previous::PrevId;
 use crate::sampling::count::novel::{NodeMatch, NovelTermCount};
 use crate::sampling::draw::{self, CountTable, DrawCursor, Package};
 use crate::sampling::weigher::{Choice, Weigher};
 use crate::sampling::{self, INLINE_ARITY};
-use crate::utils::{self, HashMap};
+use crate::utils::HashMap;
 
 /// Draws frontier terms without replacement using the supplied local weighting
 /// policy and a pre-order [`super::SampledTrie`] of previously drawn derivations.
@@ -64,7 +64,8 @@ impl<L: Language, N: Analysis<L>> FrontierContext<'_, '_, L, N> {
         state: State,
         rest_total: Option<&BigUint>,
         cursor: &mut DrawCursor<'_>,
-    ) -> RecExpr<OriginLang<L>> {
+        out: &mut GuideBuilder<L>,
+    ) -> Id {
         let curr = self.graph.find(id);
         let active_rest = cursor.active_rest(rest_total);
 
@@ -85,7 +86,7 @@ impl<L: Language, N: Analysis<L>> FrontierContext<'_, '_, L, N> {
         let branch = &branches[branch_idx];
         let node = &self.graph[curr].nodes[branch.node_idx];
         let children_ids = node.children();
-        let children = draw::draw_children(
+        let child_ids = draw::draw_children(
             self.weigher,
             &branch.child_hists,
             size - 1,
@@ -98,11 +99,18 @@ impl<L: Language, N: Analysis<L>> FrontierContext<'_, '_, L, N> {
                     branch.child_states[i],
                     child_rest,
                     cur,
+                    out,
                 )
             },
         );
 
-        utils::stack_children(&children, OriginLang::new(node.clone(), curr))
+        let mut i = 0;
+        let out_node = node.clone().map_children(|_| {
+            let child = child_ids[i];
+            i += 1;
+            child
+        });
+        out.push(out_node, curr)
     }
 
     fn branches(&self, curr: Id, size: usize, state: State) -> Vec<Branch<'_>> {
@@ -175,13 +183,22 @@ impl<L: Language, N: Analysis<L>> CountTable<L, N> for NovelTermCount {
         size: usize,
         weigher: Weigher,
         cursor: &mut DrawCursor<'_>,
-    ) -> RecExpr<OriginLang<L>> {
+    ) -> Guide<L> {
+        let mut out = GuideBuilder::with_capacity(size);
         FrontierContext {
             counts: self,
             graph,
             weigher,
         }
-        .construct(root, size, State::Novel, Some(&BigUint::ONE), cursor)
+        .construct(
+            root,
+            size,
+            State::Novel,
+            Some(&BigUint::ONE),
+            cursor,
+            &mut out,
+        );
+        out.finish()
     }
 }
 
@@ -250,7 +267,6 @@ impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
 mod tests {
     use super::*;
     use crate::langs::math::{self, Math};
-    use crate::origin;
     use crate::sampling::draw::{Drawer, GraphDrawer, SamplePackage, test_helpers};
     use Weigher::{Count, Uniform};
 
@@ -299,7 +315,7 @@ mod tests {
 
         for seed in 0..50_u64 {
             let terms = drawer.draw_batch(&[(2, 1)], [seed, 0]).unwrap();
-            let term = origin::lower(terms[0].clone()).to_string();
+            let term = terms[0].expr().to_string();
             assert_eq!(term, "(ln b)", "got non-frontier sample: {term}");
         }
     }
@@ -324,7 +340,7 @@ mod tests {
 
         for seed in 0..100_u64 {
             let terms = drawer.draw_batch(&[(3, 1)], [seed, 0]).unwrap();
-            let term = origin::lower(terms[0].clone()).to_string();
+            let term = terms[0].expr().to_string();
             assert_ne!(term, "(+ a b)", "produced non-frontier term");
             assert!(
                 ["(+ a a)", "(+ b a)", "(+ b b)"].contains(&term.as_str()),
@@ -392,7 +408,7 @@ mod tests {
 
         let lowered = count_terms
             .iter()
-            .map(|t| origin::lower(t.clone()).to_string())
+            .map(|t| t.expr().to_string())
             .collect::<Vec<_>>();
         assert!(!lowered.contains(&"(+ a b)".to_owned()));
         let unique = lowered
@@ -459,7 +475,7 @@ mod tests {
         assert_eq!(uniform_first, uniform_second);
         for term in &uniform_first {
             assert!(
-                prev.lookup_expr(&origin::lower(term.clone())).is_none(),
+                prev.lookup_expr(term.expr()).is_none(),
                 "drawn term must be absent from prev"
             );
         }

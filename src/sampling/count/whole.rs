@@ -1,8 +1,8 @@
 use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 
-use super::budgets::{self, RootBudgets, SizeScan};
 use super::LayerTable;
+use super::budgets::{self, RootBudgets, SizeScan};
 use crate::utils::HashMap;
 
 /// Per-class size histograms keyed by canonical e-class id.
@@ -42,7 +42,8 @@ impl<L: Language, N: Analysis<L>> SizeScan for WholeScan<'_, L, N> {
                     .filter(|(_, node)| budgets.node_fits(self.egraph, id, node))
                     .filter_map(|(node_idx, node)| {
                         debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
-                        self.whole.node_count((id, node_idx), node.children(), total)
+                        self.whole
+                            .node_count((id, node_idx), node.children(), total)
                     })
                     .sum::<BigUint>();
                 (count != BigUint::ZERO).then_some((id, count))

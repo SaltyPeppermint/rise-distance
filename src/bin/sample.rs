@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use rise_distance::cli::{Measured, Policy};
 use rise_distance::eqsat::{self, EqsatConfig};
 use rise_distance::langs::{Lang, math, prop};
-use rise_distance::origin::{self, OriginLang};
+use rise_distance::origin::Guide;
 use rise_distance::sampling::{FrontierPackage, SamplePackage, WholePackage};
 use rise_distance::utils;
 
@@ -159,7 +159,6 @@ where
         utils::peak_rss_bytes()
     );
     Ok(Samples {
-        samples_s_expr: samples.iter().cloned().map(origin::lower).collect(),
         samples,
         nodes,
         classes,
@@ -174,7 +173,7 @@ where
 fn draw_from_package<L: Language, P: SamplePackage<L>>(
     args: &Args,
     built: Result<(usize, P), BigUint>,
-) -> Result<Vec<RecExpr<OriginLang<L>>>, String> {
+) -> Result<Vec<Guide<L>>, String> {
     let (max_size, package) = built.map_err(|found| {
         format!(
             "samples construction failed: found insufficient ({found}) extractable terms when {} were expected",
@@ -196,8 +195,7 @@ fn draw_from_package<L: Language, P: SamplePackage<L>>(
 #[serde(bound(serialize = "L: Language + Display"))]
 #[expect(clippy::struct_field_names)]
 struct Samples<L> {
-    samples: Vec<RecExpr<OriginLang<L>>>,
-    samples_s_expr: Vec<RecExpr<L>>,
+    samples: Vec<Guide<L>>,
     /// The guide-phase replay's egraph and run, which the samples are drawn from.
     nodes: usize,
     classes: usize,

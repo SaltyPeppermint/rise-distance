@@ -174,14 +174,25 @@ class SearchArgs(ReplayArgs):
 
 
 @dataclass(frozen=True)
+class Guide:
+    """An extracted expression paired with its per-node parent e-class origins."""
+
+    expr: str
+    origins: tuple[int, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {"expr": self.expr, "origins": list(self.origins)}
+
+
+@dataclass(frozen=True)
 class SearchNode:
-    """Node in the search tree (`guide` is None at root; `s_expr` is the lowered
+    """Node in the search tree (`guide` is None at root; `s_expr` is the plain
     term to sample from; `terminal` marks a node from a saturated egraph)."""
 
     node_id: int
     parent_id: int | None
     depth: int
-    guide: str | None
+    guide: Guide | None
     s_expr: str
     terminal: bool = False
 
@@ -199,7 +210,7 @@ class Tries:
 class Expansion:
     """A `sample` process's pool and cost."""
 
-    children: tuple[tuple[str, str], ...]
+    children: tuple[Guide, ...]
     status: Literal[
         "ok",
         "empty_pool",
@@ -372,7 +383,7 @@ async def draw_expansion(
         return Expansion((), "no_novel_terms", meta, wall_time, tries)
 
     record = measured.payload[0]
-    children = tuple(zip(record["samples"], record["samples_s_expr"], strict=True))
+    children = tuple(Guide(s["expr"], tuple(s["origins"])) for s in record["samples"])
     meta = {
         "iters": record["iters"],
         "nodes": record["nodes"],
@@ -453,7 +464,7 @@ class SearchFrontier(ABC):
         # The first `pop` draws the root's pool.
         self.root = SearchNode(node_id=0, parent_id=None, depth=0, guide=None, s_expr=root)
         self._ids = itertools.count(1)
-        self._seen: set[str] = set()
+        self._seen: set[Guide] = set()
         self._init_queue()
 
     @abstractmethod
@@ -491,7 +502,7 @@ class SearchFrontier(ABC):
         self.budget.charge(wall_time)
 
         children = []
-        for guide, s_expr in expansion.children:
+        for guide in expansion.children:
             if guide in self._seen:
                 continue
             self._seen.add(guide)
@@ -501,7 +512,7 @@ class SearchFrontier(ABC):
                     node.node_id,
                     node.depth + 1,
                     guide,
-                    s_expr,
+                    guide.expr,
                     terminal=expansion.saturated,
                 )
             )
@@ -627,7 +638,10 @@ async def search_pair(
             limit=limit,
             timeout=deadline if by_budget else args.max_attempt_time,
             timeout_reason="budget_exhausted" if by_budget else "timeout",
-            stdin=json.dumps([node.guide for node in batch], separators=(",", ":")).encode(),
+            stdin=json.dumps(
+                [node.guide.to_json() for node in batch if node.guide is not None],
+                separators=(",", ":"),
+            ).encode(),
         )
         budget.charge(attempt.wall_time)
         trace.attempts.append(
@@ -744,8 +758,7 @@ def write_sample_pools(pools: SamplePools, out: Path) -> None:
     dumped = {
         s_expr: {
             "status": expansion.status,
-            "samples": [guide for guide, _ in expansion.children],
-            "samples_s_expr": [child for _, child in expansion.children],
+            "samples": [guide.to_json() for guide in expansion.children],
             **expansion.meta,
         }
         for s_expr, expansion in pools.drawn().items()

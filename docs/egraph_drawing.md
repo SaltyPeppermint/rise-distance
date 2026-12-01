@@ -69,7 +69,7 @@ To draw one term of exact size `s` from canonical e-class `c` (`WholeContext::co
      `Weigher` picks $s_i$, we recurse to draw child $i$ at size $s_i$, and
      subtract $s_i$ from `remaining`.
    - The last child gets whatever `remaining` size is left.
-4. **Assemble** the `RecExpr<OriginLang<L>>` node from the drawn children.
+4. **Append** the chosen node and its canonical parent e-class `Id` to the post-order `Guide<L>` (`RecExpr<L>` + parallel `origins: Vec<Id>`).
 
 Because every recursive call strictly decreases `s`, drawing **always
 terminates** even on cyclic e-graphs.

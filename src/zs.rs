@@ -2,7 +2,6 @@ use std::fmt::{self, Display};
 
 use egg::{Id, Language, RecExpr};
 
-use crate::origin::OriginLang;
 use crate::utils;
 
 // TODO: COMPARE DISTANCE OF SAMPLED GUIDES BUT THAT'S A WHOLE BIG THING
@@ -371,22 +370,6 @@ impl<L: Language> From<&RecExpr<L>> for FlatTree<L> {
                 .map(|c_id| rec(expr, *c_id))
                 .collect();
             let label = expr[id].clone().map_children(|_| utils::id0());
-            FlatTree { label, children }
-        }
-        rec(value, value.root())
-    }
-}
-
-impl<L: Language> From<&RecExpr<OriginLang<L>>> for FlatTree<L> {
-    fn from(value: &RecExpr<OriginLang<L>>) -> Self {
-        fn rec<LL: Language>(expr: &RecExpr<OriginLang<LL>>, id: Id) -> FlatTree<LL> {
-            let children = expr[id]
-                .inner()
-                .children()
-                .iter()
-                .map(|c_id| rec(expr, *c_id))
-                .collect();
-            let label = expr[id].inner().clone().map_children(|_| utils::id0());
             FlatTree { label, children }
         }
         rec(value, value.root())
