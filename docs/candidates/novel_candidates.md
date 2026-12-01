@@ -28,7 +28,7 @@ Instead of sampling terms at random and rejecting ones that already existed in
 ## Where the code lives
 
 - [src/sampling/count/budgets.rs](../../src/sampling/count/budgets.rs) —
-  `MinSizes`, `RootBudgets`, and `doubling_caps`.
+  `MinSizes`, `RootBudgets`, `ReachableSummary`, `reachable_summary`, and `doubling_caps`.
 - [src/sampling/count/mod.rs](../../src/sampling/count/mod.rs) —
   generic `LayerTable` size-layered DP kernel.
 - [src/sampling/count/novel.rs](../../src/sampling/count/novel.rs) —
@@ -80,14 +80,17 @@ Rather than counting the entire e-graph up to a large global bound, building a
 package scopes all work to `root` and finds the smallest size limit that
 provides at least `min_extractable` novel terms:
 
-1. **Precompute budgets:** compute `MinSizes` once, then grow size caps
-   geometrically from `min(root) + search_step` up to
-   `cap = start_size + search_steps`, deriving per-class `RootBudgets` for each
-   attempt ([layered_counting.md](../counting/layered_counting.md)).
+1. **Precompute budgets:** compute `MinSizes` and `reachable_summary` once,
+   then grow size caps geometrically from `min(root)` (clamped to the exact
+   acyclic maximum size when no cycle is reachable from `root`), deriving
+   per-class `RootBudgets` for each attempt
+   ([layered_counting.md](../counting/layered_counting.md)).
 2. **Enumerate matches:** find every budgeted `curr` e-node whose operator and
    child classes match an e-node in `prev` (`NodeMatch`), building each class's
    `cover[c]` of shared `prev` classes, then drop `prev`'s index before the DP
-   tables allocate ([novel_size_search.md](../counting/novel_size_search.md)).
+   tables allocate. If every reachable e-node fits and matches `prev` 1-to-1,
+   zero novel terms exist at any size and the build returns immediately
+   ([novel_size_search.md](../counting/novel_size_search.md)).
 3. **Scan layer by layer:** step `whole` and `joint` `LayerTable`s together
    size by size (`s = 1, 2, ...`) until the cumulative novel count at `root`
    reaches `min_extractable`.
@@ -224,14 +227,13 @@ curr classes:  M = {a, b},         R      = {Add(M, M)}
 ## 5. API summary
 
 ```rust
-// Grow budgets geometrically from `min(root) + search_step` up to
-// `start_size + search_steps` until at least `min_extractable` novel terms
-// are available.
+// Grow budgets geometrically from `min(root)` (bounded by acyclic `max_size`
+// and 1-to-1 unchanged-subgraph detection; wall-clock timeout and RSS caps
+// are enforced externally by the driver) until at least `min_extractable`
+// novel terms are available.
 let (max_size, package) = FrontierPackage::build(
     result,
-    start_size,
     search_step,
-    search_steps,
     min_extractable,
 )?;
 

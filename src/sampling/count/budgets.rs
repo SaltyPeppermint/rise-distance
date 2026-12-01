@@ -43,27 +43,93 @@ impl MinSizes {
     }
 }
 
-/// Yield geometrically growing caps from `root_min + initial_step` up to `cap`.
-/// Yields nothing when `root_min > cap`.
+/// Yield geometrically growing caps starting at `root_min`, clamped to
+/// `max_cap` when finite (`Some(upper)`).
+///
+/// Yields nothing when `max_cap` is `Some(upper)` with `root_min > upper`.
 pub(super) fn doubling_caps(
     root_min: usize,
-    cap: usize,
+    max_cap: Option<usize>,
     initial_step: usize,
 ) -> impl Iterator<Item = usize> {
-    let mut headroom = initial_step.max(1);
-    let mut done = root_min > cap;
-    std::iter::from_fn(move || {
-        if done {
-            return None;
+    let step = initial_step.max(1);
+    let upper = max_cap.unwrap_or(usize::MAX);
+    std::iter::successors(
+        (root_min <= upper).then_some((root_min, step)),
+        move |&(cap, headroom)| {
+            (cap < upper).then(|| {
+                (
+                    root_min.saturating_add(headroom).min(upper),
+                    headroom.saturating_mul(2),
+                )
+            })
+        },
+    )
+    .map(|(cap, _)| cap)
+}
+
+/// Reachability summary of a canonical root in an e-graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReachableSummary {
+    /// Exact maximum extractable AST size from `root`, or `None` if a cycle
+    /// is reachable from `root`.
+    pub(super) max_size: Option<usize>,
+    /// Number of canonical classes reachable from `root`.
+    pub(super) classes: usize,
+    /// Total e-nodes across canonical classes reachable from `root`.
+    pub(super) nodes: usize,
+}
+
+/// Inspect the subgraph reachable from `root` in one iterative DFS.
+///
+/// Each entry in `max_sizes` starts as `None` (visiting) and becomes
+/// `Some(max)` on exit iff every reachable descendant is acyclic; cycles and
+/// any class that can reach one stay `None`.
+pub(super) fn reachable_summary<L: Language, N: Analysis<L>>(
+    egraph: &EGraph<L, N>,
+    root: Id,
+) -> ReachableSummary {
+    enum Frame {
+        Enter(Id),
+        Exit(Id),
+    }
+
+    assert!(egraph.clean);
+    let root = egraph.find(root);
+    let mut max_sizes = HashMap::default();
+    let mut stack = vec![Frame::Enter(root)];
+
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Enter(c) => {
+                if max_sizes.try_insert(c, None).is_ok() {
+                    stack.push(Frame::Exit(c));
+                    stack.extend(
+                        egraph[c]
+                            .nodes
+                            .iter()
+                            .flat_map(Language::children)
+                            .map(|&child| Frame::Enter(egraph.find(child))),
+                    );
+                }
+            }
+            Frame::Exit(c) => {
+                let class_max = egraph[c].nodes.iter().try_fold(0usize, |best, node| {
+                    let node_max = node.children().iter().try_fold(1usize, |acc, &child| {
+                        Some(acc.saturating_add(max_sizes[&egraph.find(child)]?))
+                    })?;
+                    Some(best.max(node_max))
+                });
+                max_sizes.insert(c, class_max);
+            }
         }
-        let next = root_min.saturating_add(headroom).min(cap);
-        if next == cap {
-            done = true;
-        } else {
-            headroom = headroom.saturating_mul(2);
-        }
-        Some(next)
-    })
+    }
+
+    ReachableSummary {
+        max_size: max_sizes[&root],
+        classes: max_sizes.len(),
+        nodes: max_sizes.keys().map(|&c| egraph[c].nodes.len()).sum(),
+    }
 }
 
 /// Per-class size bounds and minima for extractions from one root.
@@ -183,19 +249,86 @@ fn class_budgets<L: Language, N: Analysis<L>>(
 
 #[cfg(test)]
 mod tests {
-    use super::doubling_caps;
+    use egg::{EGraph, SymbolLang};
+
+    use super::{ReachableSummary, doubling_caps, reachable_summary};
 
     #[test]
     fn doubling_caps_grows_geometrically_and_clamps_to_cap() {
         assert_eq!(
-            doubling_caps(1, 20, 2).collect::<Vec<_>>(),
-            vec![3, 5, 9, 17, 20]
+            doubling_caps(1, Some(20), 2).collect::<Vec<_>>(),
+            vec![1, 3, 5, 9, 17, 20]
         );
-        assert_eq!(doubling_caps(5, 5, 2).collect::<Vec<_>>(), vec![5]);
-        assert!(doubling_caps(6, 5, 2).next().is_none());
+        assert_eq!(doubling_caps(5, Some(5), 2).collect::<Vec<_>>(), vec![5]);
+        assert!(doubling_caps(6, Some(5), 2).next().is_none());
         assert_eq!(
-            doubling_caps(1, 10, 0).collect::<Vec<_>>(),
-            vec![2, 3, 5, 9, 10]
+            doubling_caps(1, Some(10), 0).collect::<Vec<_>>(),
+            vec![1, 2, 3, 5, 9, 10]
         );
+        assert_eq!(
+            doubling_caps(10, None, 2).take(5).collect::<Vec<_>>(),
+            vec![10, 12, 14, 18, 26]
+        );
+    }
+
+    #[test]
+    fn reachable_summary_handles_dag_self_loop_and_deeper_cycle() {
+        // Acyclic DAG: root = f(g(a), g(a)) where g(a) == b -> max at g(a) is 2, root is 5.
+        let mut dag = EGraph::<SymbolLang, ()>::default();
+        let a = dag.add(SymbolLang::leaf("a"));
+        let b = dag.add(SymbolLang::leaf("b"));
+        let ga = dag.add(SymbolLang::new("g", vec![a]));
+        dag.union(ga, b);
+        let root = dag.add(SymbolLang::new("f", vec![ga, ga]));
+        let _unreachable = dag.add(SymbolLang::leaf("z"));
+        dag.rebuild();
+        assert_eq!(
+            reachable_summary(&dag, root),
+            ReachableSummary {
+                max_size: Some(5),
+                classes: 3,
+                nodes: 4,
+            }
+        );
+
+        // Self-loop on child reachable from root.
+        let mut cyc = EGraph::<SymbolLang, ()>::default();
+        let x0 = cyc.add(SymbolLang::leaf("x0"));
+        let hx = cyc.add(SymbolLang::new("h", vec![x0]));
+        cyc.union(x0, hx);
+        let y = cyc.add(SymbolLang::leaf("y"));
+        let pair = cyc.add(SymbolLang::new("p", vec![x0, y]));
+        cyc.rebuild();
+        assert_eq!(
+            reachable_summary(&cyc, pair),
+            ReachableSummary {
+                max_size: None,
+                classes: 3,
+                nodes: 4,
+            }
+        );
+
+        // Multi-class cycle (a -> b -> a) reachable after an acyclic sibling finishes.
+        let mut two_cycle = EGraph::<SymbolLang, ()>::default();
+        let leaf = two_cycle.add(SymbolLang::leaf("leaf"));
+        let a0 = two_cycle.add(SymbolLang::leaf("a0"));
+        let b0 = two_cycle.add(SymbolLang::leaf("b0"));
+        let f_b = two_cycle.add(SymbolLang::new("f", vec![b0]));
+        let g_a = two_cycle.add(SymbolLang::new("g", vec![a0]));
+        two_cycle.union(a0, f_b);
+        two_cycle.union(b0, g_a);
+        let r_acyclic_then_cyc = two_cycle.add(SymbolLang::new("r1", vec![a0, leaf]));
+        let r_cyc_then_acyclic = two_cycle.add(SymbolLang::new("r2", vec![leaf, a0]));
+        two_cycle.rebuild();
+        for r in [r_acyclic_then_cyc, r_cyc_then_acyclic] {
+            assert_eq!(
+                reachable_summary(&two_cycle, r),
+                ReachableSummary {
+                    max_size: None,
+                    classes: 4,
+                    nodes: 6,
+                }
+            );
+        }
     }
 }

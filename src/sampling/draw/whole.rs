@@ -135,47 +135,27 @@ impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
     /// `min_extractable` terms available.
     ///
     /// The exact scan grows budgets geometrically starting at
-    /// `min_size(root) + search_step` and stops at the cap
-    /// `start_size + search_steps`. Unlike the frontier package there is no
-    /// previous boundary to subtract, so every term the root can extract
-    /// counts toward the threshold.
+    /// `min_size(root)` and stops at the exact acyclic max size (if finite).
+    /// Unlike the frontier package there is no previous boundary to subtract,
+    /// so every term the root can extract counts toward the threshold.
     ///
     /// # Errors
     ///
-    /// Returns the cap if the scan or package finds too few terms.
+    /// Returns `Err(found)` with the total extractable terms found if the
+    /// graph has fewer than `min_extractable` terms or package assembly fails.
     pub fn build(
         result: EqsatResult<L, N>,
-        start_size: usize,
         search_step: usize,
-        search_steps: usize,
         min_extractable: usize,
-    ) -> Result<(usize, Self), usize> {
-        let cap = start_size + search_steps;
+    ) -> Result<(usize, Self), BigUint> {
         let (egraph, root) = result.into_curr();
         let root = egraph.find(root);
 
-        let (max_size, counts) = match whole::count(
-            &egraph,
-            root,
-            cap,
-            search_step,
-            min_extractable,
-        ) {
-            Ok(found) => found,
-            Err(term_count) => {
-                eprintln!(
-                    "found insufficient ({term_count}) extractable terms with cap={cap} when {min_extractable} were expected"
-                );
-                return Err(cap);
-            }
-        };
+        let (max_size, counts) = whole::count(&egraph, root, search_step, min_extractable)?;
 
-        let Some(package) = Self::from_counts(egraph, root, counts) else {
-            eprintln!("package construction found no terms (max_size={max_size})");
-            return Err(cap);
-        };
-
-        Ok((max_size, package))
+        Self::from_counts(egraph, root, counts)
+            .map(|package| (max_size, package))
+            .ok_or(BigUint::ZERO)
     }
 }
 
@@ -211,12 +191,11 @@ mod tests {
     use Weigher::{Count, Uniform};
 
     fn rooted_counts(
-        cap: usize,
         min_extractable: usize,
         graph: &EGraph<Math, ()>,
         root: Id,
     ) -> HashMap<Id, HashMap<usize, BigUint>> {
-        whole::count(graph, root, cap, 2, min_extractable)
+        whole::count(graph, root, 2, min_extractable)
             .expect("test graph has enough terms")
             .1
     }
@@ -243,7 +222,7 @@ mod tests {
         let result =
             EqsatResult::new_for_tests(curr, apb, prev_raw_node_count, prev_union_event_count);
         let (used_max_size, package) =
-            WholePackage::build(result, 30, 2, 2, 3).expect("build should succeed");
+            WholePackage::build(result, 2, 3).expect("build should succeed");
 
         assert_eq!(used_max_size, 5);
         let mut keys = package.root_histogram().keys().copied().collect::<Vec<_>>();
@@ -252,9 +231,9 @@ mod tests {
     }
 
     #[test]
-    fn build_reports_cap_when_short() {
+    fn build_reports_insufficient_terms_when_short() {
         // A single leaf has exactly one extractable term, so a threshold of
-        // 3 can never be met and the scan must report the cap.
+        // 3 can never be met and the acyclic bound stops the scan cleanly.
         let mut graph = EGraph::<Math, ()>::new(());
         graph.enable_union_event_recording();
         let root = graph.add(math::sym("a"));
@@ -264,11 +243,11 @@ mod tests {
 
         let result =
             EqsatResult::new_for_tests(graph, root, prev_raw_node_count, prev_union_event_count);
-        let Err(cap) = WholePackage::build(result, 3, 2, 20, 3) else {
+        let Err(found) = WholePackage::build(result, 2, 3) else {
             panic!("a single term cannot satisfy a threshold of 3");
         };
 
-        assert_eq!(cap, 23, "cap = start_size + search_steps");
+        assert_eq!(found, BigUint::from(1u32));
     }
 
     #[test]
@@ -277,7 +256,7 @@ mod tests {
         let root = graph.add(math::sym("a"));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
 
         let terms = drawer.draw_batch(&[(1, 1)], [42, 0]).unwrap();
@@ -293,7 +272,7 @@ mod tests {
         graph.union(a, b);
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, a);
+        let counts = rooted_counts(1, &graph, a);
         let drawer = WholeDrawer::new(&counts, &graph, a, Uniform);
 
         for s in 0..50_u64 {
@@ -310,7 +289,7 @@ mod tests {
         let root = graph.add(Math::Ln(a));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
 
         assert!(drawer.draw_batch(&[(1, 1)], [0, 0]).is_err());
@@ -333,7 +312,7 @@ mod tests {
         let root = graph.add(Math::Add([a1, b1]));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
 
         let result = drawer.draw_batch(&[(3, 5)], [1, 2]).unwrap();
@@ -346,7 +325,7 @@ mod tests {
         let root = graph.add(math::sym("a"));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);
 
         let terms = drawer.draw_batch(&[(1, 1)], [42, 0]).unwrap();
@@ -362,7 +341,7 @@ mod tests {
         graph.union(a, b);
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, a);
+        let counts = rooted_counts(1, &graph, a);
         let drawer = WholeDrawer::new(&counts, &graph, a, Count);
 
         for s in 0..50_u64 {
@@ -386,7 +365,7 @@ mod tests {
         let root = graph.add(Math::Add([a1, b1]));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);
 
         let result = drawer.draw_batch(&[(3, 5)], [1, 2]).unwrap();
@@ -411,7 +390,7 @@ mod tests {
         let root = graph.add(Math::Add([a1, b1]));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 6, &graph, root);
+        let counts = rooted_counts(6, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Count);
 
         let exact = drawer
@@ -438,7 +417,7 @@ mod tests {
         let root = graph.add(Math::Ln(a));
         graph.rebuild();
 
-        let counts = rooted_counts(10, 1, &graph, root);
+        let counts = rooted_counts(1, &graph, root);
         let drawer = WholeDrawer::new(&counts, &graph, root, Uniform);
 
         let satisfiable = drawer
@@ -495,7 +474,7 @@ mod tests {
         graph.rebuild();
 
         let target_size = 13;
-        let counts = rooted_counts(target_size, 28, &graph, cur);
+        let counts = rooted_counts(28, &graph, cur);
         let root = graph.find(cur);
         // 16 terms through the deep `cos^12` spine + 12 narrow `cos^k(sin(ln^...))`
         // branches = 28 total terms of size 13.
@@ -531,7 +510,7 @@ mod tests {
         graph.rebuild();
 
         let root = graph.find(apb);
-        let counts = rooted_counts(5, 22, &graph, root);
+        let counts = rooted_counts(22, &graph, root);
         assert_eq!(counts[&root][&5], BigUint::from(16u32));
 
         let count_terms = WholeDrawer::new(&counts, &graph, root, Count)
@@ -572,7 +551,7 @@ mod tests {
         graph.rebuild();
 
         let root = graph.find(root);
-        let (_, counts) = whole::count(&graph, root, 5, 2, 32).unwrap();
+        let (_, counts) = whole::count(&graph, root, 2, 32).unwrap();
         assert_eq!(counts[&root][&5], BigUint::from(24u32));
 
         let count_terms = WholeDrawer::new(&counts, &graph, root, Count)

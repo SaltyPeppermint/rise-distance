@@ -253,48 +253,34 @@ impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
     /// Build a package ending at the smallest novel root size that makes at
     /// least `min_extractable` novel terms available.
     ///
-    /// The exact scan grows budgets geometrically starting at
-    /// `min_size(root) + search_step` and stops at the cap
-    /// `start_size + search_steps`.
-    /// See `docs/counting/novel_size_search.md`.
+    /// The exact scan grows budgets geometrically starting at `min_size(root)`
+    /// and stops at the exact acyclic max size (if finite) or when all
+    /// reachable terms match `prev` 1-to-1. See
+    /// `docs/counting/novel_size_search.md`.
     ///
     /// # Errors
     ///
-    /// Returns the cap if the scan or package finds too few novel terms.
+    /// Returns `Err(found)` with the number of novel terms found if the graph
+    /// has fewer than `min_extractable` novel terms or package assembly fails.
     pub fn build(
         result: EqsatResult<L, N>,
-        start_size: usize,
         search_step: usize,
-        search_steps: usize,
         min_extractable: usize,
-    ) -> Result<(usize, Self), usize> {
-        let cap = start_size + search_steps;
+    ) -> Result<(usize, Self), BigUint> {
         let (egraph, root, prev_boundary) = result.into_curr_and_boundary();
         let root = egraph.find(root);
 
-        let (max_size, counts) = match NovelTermCount::build(
+        let (max_size, counts) = NovelTermCount::build(
             &egraph,
             || prev_boundary.prev_index(&egraph),
             root,
-            cap,
             search_step,
             min_extractable,
-        ) {
-            Ok(found) => found,
-            Err(term_count) => {
-                eprintln!(
-                    "found insufficient ({term_count}) extractable terms with cap={cap} when {min_extractable} were expected"
-                );
-                return Err(cap);
-            }
-        };
+        )?;
 
-        let Some(package) = Self::from_counts(egraph, root, counts) else {
-            eprintln!("package construction found no novel terms (max_size={max_size})");
-            return Err(cap);
-        };
-
-        Ok((max_size, package))
+        Self::from_counts(egraph, root, counts)
+            .map(|package| (max_size, package))
+            .ok_or(BigUint::ZERO)
     }
 }
 
@@ -350,7 +336,7 @@ mod tests {
         let result =
             EqsatResult::new_for_tests(curr, apb, prev_raw_node_count, prev_union_event_count);
         let (used_max_size, package) =
-            FrontierPackage::build(result, 3, 2, 10, 3).expect("build should succeed");
+            FrontierPackage::build(result, 2, 3).expect("build should succeed");
 
         assert_eq!(used_max_size, 9);
         let mut keys = package.root_histogram().keys().copied().collect::<Vec<_>>();
@@ -380,7 +366,7 @@ mod tests {
         curr.union(a, b);
         curr.rebuild();
 
-        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 1).unwrap();
+        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 1).unwrap();
         let drawer = FrontierDrawer::new(&novel, &curr, root, Count);
 
         for seed in 0..50_u64 {
@@ -405,7 +391,7 @@ mod tests {
         curr.union(a, b);
         curr.rebuild();
 
-        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 1).unwrap();
+        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 1).unwrap();
         let drawer = FrontierDrawer::new(&novel, &curr, root, Count);
 
         for seed in 0..100_u64 {
@@ -435,7 +421,7 @@ mod tests {
         curr.union(a, b);
         curr.rebuild();
 
-        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 1).unwrap();
+        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 1).unwrap();
         let drawer = FrontierDrawer::new(&novel, &curr, root, Count);
 
         assert!(drawer.draw_batch(&[(1, 1)], [0, 0]).is_err());
@@ -460,7 +446,7 @@ mod tests {
         curr.rebuild();
 
         let root = curr.find(root);
-        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 8).unwrap();
+        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 8).unwrap();
         assert_eq!(
             novel.novel_histogram(root).unwrap()[&3],
             BigUint::from(8u32)
@@ -527,7 +513,7 @@ mod tests {
 
         let root = curr.find(cur);
         let target_size = 11;
-        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, target_size, 2, 26).unwrap();
+        let (_, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 26).unwrap();
         // 16 deep `cos^10(n_i)` + 10 narrow `cos^k(sin(ln^...))` = 26 novel terms.
         assert_eq!(
             novel.novel_histogram(root).unwrap()[&target_size],

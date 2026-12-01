@@ -6,9 +6,8 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
-use super::LayerTable;
-use super::budgets::{self, MinSizes, RootBudgets};
-use super::whole;
+use super::budgets::{self, MinSizes, ReachableSummary, RootBudgets};
+use super::{LayerTable, whole};
 use crate::previous::{PrevId, PreviousLookup};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::{HashMap, HashSet};
@@ -44,25 +43,27 @@ pub(crate) struct NovelTermCount {
 }
 
 impl NovelTermCount {
-    /// Find the smallest root size `<= cap` that makes at least
-    /// `min_extractable` novel terms available, returning `(max_size, counts)`
-    /// pruned to `max_size`'s root budgets.
+    /// Find the smallest root size that makes at least `min_extractable` novel
+    /// terms available, returning `(max_size, counts)` pruned to `max_size`'s
+    /// root budgets.
     ///
-    /// Budgets are grown geometrically from `min_size(root) + initial_step` up
-    /// to `cap`, reusing a single `AstSize` pass so early successes avoid
-    /// allocating match tables and DPs for the full `cap`. `make_prev` is
-    /// invoked per attempt and dropped before the DPs allocate, so the previous
-    /// lookup index never overlaps in memory with the whole/joint DP tables.
+    /// Budgets are grown geometrically from `min_size(root)` using
+    /// `initial_step`, clamped to the exact acyclic maximum AST size when no
+    /// cycle is reachable from `root`, and stopped early if the full reachable
+    /// subgraph matches `prev` 1-to-1. Reuses a single `AstSize` pass so early
+    /// successes avoid allocating match tables and DPs for larger caps.
+    /// `make_prev` is invoked per attempt and dropped before the DPs allocate,
+    /// so the previous lookup index never overlaps in memory with the
+    /// whole/joint DP tables.
     ///
     /// # Errors
     ///
-    /// Returns the total novel terms found when `cap` is exhausted below
-    /// `min_extractable`.
+    /// Returns `Err(found)` with the number of novel terms found when no
+    /// further novel terms can exist below `min_extractable`.
     pub(crate) fn build<L, N, P, F>(
         curr: &EGraph<L, N>,
         make_prev: F,
         root: Id,
-        cap: usize,
         initial_step: usize,
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint>
@@ -75,16 +76,22 @@ impl NovelTermCount {
         let root = curr.find(root);
         let min_sizes = MinSizes::new(curr);
         let root_min = min_sizes.get(root);
+        let summary = budgets::reachable_summary(curr, root);
         let threshold = BigUint::from(min_extractable);
         let mut last_term_count = BigUint::ZERO;
 
-        for try_cap in budgets::doubling_caps(root_min, cap, initial_step) {
+        for try_cap in budgets::doubling_caps(root_min, summary.max_size, initial_step) {
             let try_budgets = min_sizes.budgets_for(curr, root, try_cap);
             // TODO: Check whether dropping and rebuilding `prev` on every retry
             // is necessary for peak memory and whether it impacts performance too much.
             let prev = make_prev();
-            let mut matches = enumerate_matches(curr, &prev, &try_budgets);
+            let (mut matches, all_unchanged) =
+                enumerate_matches(curr, &prev, &try_budgets, summary);
             drop(prev);
+
+            if all_unchanged {
+                return Err(BigUint::ZERO);
+            }
 
             let mut whole = LayerTable::new();
             let mut joint = LayerTable::new();
@@ -173,13 +180,15 @@ impl NovelTermCount {
 // Phase 1: match enumeration.
 // ============================================================================
 
-/// Enumerate matches usable from the current root within its size limit.
+/// Enumerate matches usable from the current root within its size limit, and
+/// report whether every reachable e-node fits and matches `prev` 1-to-1.
 /// Previous classes are not root-filtered.
 fn enumerate_matches<L: Language, N: Analysis<L>, P: PreviousLookup<L>>(
     curr: &EGraph<L, N>,
     prev: &P,
     budgets: &RootBudgets<'_>,
-) -> NodeMatches {
+    summary: ReachableSummary,
+) -> (NodeMatches, bool) {
     assert!(curr.clean);
     let fitting_nodes = budgets
         .budgets()
@@ -234,7 +243,10 @@ fn enumerate_matches<L: Language, N: Analysis<L>, P: PreviousLookup<L>>(
             }
         }
     }
-    matches
+    let all_unchanged = matches.len() == summary.nodes
+        && cover.len() == summary.classes
+        && cover.values().all(|pcs| pcs.len() == 1);
+    (matches, all_unchanged)
 }
 
 /// Tighten cap-scoped matches to a smaller final root budget.
@@ -350,10 +362,24 @@ mod tests {
         graph.union(a, b);
         graph.rebuild();
 
-        let found = NovelTermCount::build(&graph, || &graph, a, 5, 2, 1)
+        let err = NovelTermCount::build(&graph, || &graph, a, 2, 1)
             .expect_err("expected zero novel terms");
 
-        assert_eq!(found, BigUint::ZERO);
+        assert_eq!(err, BigUint::ZERO);
+    }
+
+    #[test]
+    fn cyclic_no_novelty_terminates_without_cap() {
+        let mut graph = EGraph::<Math, ()>::new(());
+        let a = graph.add(math::sym("a"));
+        let fa = graph.add(Math::Ln(a));
+        graph.union(a, fa);
+        graph.rebuild();
+
+        let err = NovelTermCount::build(&graph, || &graph, a, 1, 1)
+            .expect_err("identical cyclic prev/curr has zero novel terms");
+
+        assert_eq!(err, BigUint::ZERO);
     }
 
     #[test]
@@ -371,7 +397,7 @@ mod tests {
         curr.union(a, b);
         curr.rebuild();
 
-        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 1)
+        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 1)
             .expect("expected one novel term at size 2");
         assert_eq!(used_size, 2);
 
@@ -412,7 +438,7 @@ mod tests {
         curr.union(a, b);
         curr.rebuild();
 
-        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 5, 2, 1)
+        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 1)
             .expect("expected novel terms at size 3");
         assert_eq!(used_size, 3);
 
@@ -436,7 +462,9 @@ mod tests {
 
         let min_sizes = MinSizes::new(&curr);
         let budgets = min_sizes.budgets_for(&curr, root, 3);
-        let matches = enumerate_matches(&curr, &prev, &budgets);
+        let summary = budgets::reachable_summary(&curr, root);
+        let (matches, all_unchanged) = enumerate_matches(&curr, &prev, &budgets, summary);
+        assert!(all_unchanged);
         let root = curr.find(root);
         assert!(matches.keys().any(|(c, _)| *c == root));
     }
@@ -453,7 +481,8 @@ mod tests {
 
         let min_sizes = MinSizes::new(&curr);
         let budgets = min_sizes.budgets_for(&curr, root, 2);
-        let matches = enumerate_matches(&curr, &prev, &budgets);
+        let summary = budgets::reachable_summary(&curr, root);
+        let (matches, _) = enumerate_matches(&curr, &prev, &budgets, summary);
 
         assert!(!matches.keys().any(|(c, _)| *c == curr.find(unreachable)));
         assert!(!matches.keys().any(|(c, _)| *c == curr.find(b)));
@@ -473,7 +502,8 @@ mod tests {
 
         let min_sizes = MinSizes::new(&curr);
         let cap_budgets = min_sizes.budgets_for(&curr, root, 3);
-        let mut matches = enumerate_matches(&curr, &prev, &cap_budgets);
+        let summary = budgets::reachable_summary(&curr, root);
+        let (mut matches, _) = enumerate_matches(&curr, &prev, &cap_budgets, summary);
         let before = matches.values().map(Vec::len).sum::<usize>();
         let final_budgets = min_sizes.budgets_for(&curr, root, 1);
         prune_matches(&curr, &mut matches, &final_budgets);
@@ -500,7 +530,9 @@ mod tests {
 
         let min_sizes = MinSizes::new(&curr);
         let budgets = min_sizes.budgets_for(&curr, root, 1);
-        let matches = enumerate_matches(&curr, &prev, &budgets);
+        let summary = budgets::reachable_summary(&curr, root);
+        let (matches, all_unchanged) = enumerate_matches(&curr, &prev, &budgets, summary);
+        assert!(!all_unchanged);
         let previous_classes = matches
             .iter()
             .filter(|((c, _), _)| *c == root)
@@ -533,7 +565,7 @@ mod tests {
         curr.union(b, c);
         curr.rebuild();
 
-        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 8, 2, 6)
+        let (used_size, novel) = NovelTermCount::build(&curr, || &prev, root, 2, 6)
             .expect("expected 6 novel terms by size 5");
         assert_eq!(used_size, 5);
         let hist = novel.novel_histogram(curr.find(root)).unwrap();

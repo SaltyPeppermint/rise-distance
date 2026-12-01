@@ -28,7 +28,7 @@ The counting layer solves both with two shared primitives:
 ## Where the code lives
 
 - [src/sampling/count/budgets.rs](../../src/sampling/count/budgets.rs) —
-  `MinSizes`, `RootBudgets`, and `doubling_caps`.
+  `MinSizes`, `RootBudgets`, `ReachableSummary`, `reachable_summary`, and `doubling_caps`.
 - [src/sampling/count/mod.rs](../../src/sampling/count/mod.rs) —
   generic `LayerTable` kernel and arity-specialized convolution.
 - [src/sampling/count/whole.rs](../../src/sampling/count/whole.rs) —

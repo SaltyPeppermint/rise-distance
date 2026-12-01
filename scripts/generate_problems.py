@@ -54,10 +54,6 @@ class GenerateArgs(BaseModel):
         default=SamplePolicy.Count, description="Frontier draw policy used by `sample`."
     )
 
-    size_search_steps: int = Field(
-        default=100, ge=0, description="How many exact-size-search increments to allow."
-    )
-
     # Eqsat limits, shared by all three stages
     max_iters: int = Field(default=11, gt=0, description="Maximum eqsat iterations.")
 
@@ -180,7 +176,6 @@ async def run_samples(
             n_samples=args.goals,
             seed=args.seed,
             policy=args.policy,
-            size_search_steps=args.size_search_steps,
             frontier=True,
         ),
         *flags,

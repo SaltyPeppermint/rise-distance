@@ -1,8 +1,8 @@
 use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 
-use super::LayerTable;
 use super::budgets::{self, MinSizes, RootBudgets};
+use super::LayerTable;
 use crate::utils::HashMap;
 
 /// Per-class size histograms keyed by canonical e-class id.
@@ -40,31 +40,33 @@ pub(super) fn step<L: Language, N: Analysis<L>>(
     }
 }
 
-/// Find the smallest root size `<= cap` that makes at least `min_extractable`
-/// terms available, returning `(max_size, counts)` pruned to `max_size`'s root
+/// Find the smallest root size that makes at least `min_extractable` terms
+/// available, returning `(max_size, counts)` pruned to `max_size`'s root
 /// budgets.
 ///
-/// Budgets are grown geometrically from `min_size(root) + initial_step` up to
-/// `cap`, reusing a single `AstSize` pass so early successes avoid allocating
-/// DP tables for the full `cap`.
+/// Budgets are grown geometrically from `min_size(root)` using `initial_step`
+/// and clamped to the exact acyclic maximum AST size when no cycle is
+/// reachable from `root`. Reuses a single `AstSize` pass so early successes
+/// avoid allocating DP tables for larger caps.
 ///
 /// # Errors
 ///
-/// Returns the total terms found when `cap` is exhausted below `min_extractable`.
+/// Returns `Err(found)` with the total extractable terms found when an
+/// acyclic root falls short of `min_extractable`.
 pub(crate) fn count<L: Language, N: Analysis<L>>(
     egraph: &EGraph<L, N>,
     root: Id,
-    cap: usize,
     initial_step: usize,
     min_extractable: usize,
 ) -> Result<(usize, ClassHistograms), BigUint> {
     let root = egraph.find(root);
     let min_sizes = MinSizes::new(egraph);
     let root_min = min_sizes.get(root);
+    let summary = budgets::reachable_summary(egraph, root);
     let threshold = BigUint::from(min_extractable);
     let mut last_term_count = BigUint::ZERO;
 
-    for try_cap in budgets::doubling_caps(root_min, cap, initial_step) {
+    for try_cap in budgets::doubling_caps(root_min, summary.max_size, initial_step) {
         let try_budgets = min_sizes.budgets_for(egraph, root, try_cap);
         let mut whole = LayerTable::new();
 
@@ -107,7 +109,7 @@ mod tests {
         egraph.rebuild();
 
         // Sizes 1, 3, 5 each have 1 term, so 3 terms reaches size 5.
-        let (used_size, data) = count(&egraph, apb, 10, 2, 3).unwrap();
+        let (used_size, data) = count(&egraph, apb, 2, 3).unwrap();
         assert_eq!(used_size, 5);
         let root_data = &data[&egraph.find(apb)];
 
@@ -127,7 +129,7 @@ mod tests {
         egraph.rebuild();
 
         // Sizes 1 (2), 3 (4), 5 (16) sum to 22 terms through size 5.
-        let (used_size, data) = count(&egraph, apb, 10, 2, 22).unwrap();
+        let (used_size, data) = count(&egraph, apb, 2, 22).unwrap();
         assert_eq!(used_size, 5);
 
         let root_data = &data[&egraph.find(apb)];
@@ -148,7 +150,7 @@ mod tests {
 
         let limit = 6;
         // Root has 1 term at each size 2..=6 (5 total).
-        let (used_size, rooted) = count(&egraph, root, limit, 2, 5).unwrap();
+        let (used_size, rooted) = count(&egraph, root, 2, 5).unwrap();
         assert_eq!(used_size, limit);
 
         // x can spend at most limit - 1 through g; one term per size.
@@ -181,7 +183,7 @@ mod tests {
         egraph.rebuild();
 
         // Root has 1 term at each size 5..=10 (6 total).
-        let (used_size, rooted) = count(&egraph, root, 10, 2, 6).unwrap();
+        let (used_size, rooted) = count(&egraph, root, 2, 6).unwrap();
         assert_eq!(used_size, 10);
 
         let mut x_sizes = rooted[&egraph.find(a)].keys().copied().collect::<Vec<_>>();

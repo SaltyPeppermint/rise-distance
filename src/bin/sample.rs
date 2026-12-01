@@ -7,12 +7,13 @@
 use std::fmt::Display;
 
 use clap::Parser;
-use egg::{Analysis, AstSize, CostFunction, FromOp, Language, RecExpr, Rewrite};
+use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
+use num_bigint::BigUint;
 use serde::Serialize;
 use time::OffsetDateTime;
 
 use rise_distance::cli::{Measured, Policy};
-use rise_distance::eqsat::{self, EqsatConfig, EqsatResult};
+use rise_distance::eqsat::{self, EqsatConfig};
 use rise_distance::langs::{Lang, math, prop};
 use rise_distance::origin::{self, OriginLang};
 use rise_distance::sampling::{FrontierPackage, SamplePackage, WholePackage};
@@ -52,13 +53,9 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     seed: u64,
 
-    /// Initial headroom added to `min_size(root)` on exact-size search, doubled until the cap.
+    /// Initial headroom added to `min_size(root)` after trying `min_size(root)` itself, doubled on retry.
     #[arg(long, default_value_t = 1)]
     size_search_step: usize,
-
-    /// Number of exact-size-search increments.
-    #[arg(long, default_value_t = 200)]
-    size_search_steps: usize,
 
     /// Policy used to draw samples.
     #[arg(long, value_enum)]
@@ -147,9 +144,15 @@ where
     );
 
     let samples = if args.frontier {
-        build_frontier_samples(args, result, args.policy, &start)?
+        draw_from_package(
+            args,
+            FrontierPackage::build(result, args.size_search_step, args.n_samples),
+        )?
     } else {
-        build_whole_samples(args, result, args.policy, &start)?
+        draw_from_package(
+            args,
+            WholePackage::build(result, args.size_search_step, args.n_samples),
+        )?
     };
     eprintln!(
         "DEBUG: PEAK RSS AFTER SAMPLING: {}",
@@ -168,25 +171,14 @@ where
     })
 }
 
-fn build_frontier_samples<L: Language, N: Analysis<L>>(
+fn draw_from_package<L: Language, P: SamplePackage<L>>(
     args: &Args,
-    result: EqsatResult<L, N>,
-    policy: Policy,
-    seed_expr: &RecExpr<L>,
+    built: Result<(usize, P), BigUint>,
 ) -> Result<Vec<RecExpr<OriginLang<L>>>, String> {
-    let start_size = AstSize.cost_rec(seed_expr);
-    let (max_size, package) = FrontierPackage::build(
-        result,
-        start_size,
-        args.size_search_step,
-        args.size_search_steps,
-        args.n_samples,
-    )
-    .map_err(|tried_max_size| {
+    let (max_size, package) = built.map_err(|found| {
         format!(
-            "samples construction found too few novel sizes after {} retries \
-                 (max_size={})",
-            args.size_search_steps, tried_max_size
+            "samples construction failed: found insufficient ({found}) extractable terms when {} were expected",
+            args.n_samples
         )
     })?;
     eprintln!(
@@ -196,40 +188,8 @@ fn build_frontier_samples<L: Language, N: Analysis<L>>(
     eprintln!("Sampling package succeeded with max_size {max_size}!");
     package.log_root_counts();
     package
-        .draw_samples(args.n_samples, policy, [args.seed, 0])
-        .map_err(|e| format!("policy {policy} failed to draw samples: {e}"))
-}
-
-fn build_whole_samples<L: Language, N: Analysis<L>>(
-    args: &Args,
-    result: EqsatResult<L, N>,
-    policy: Policy,
-    seed_expr: &RecExpr<L>,
-) -> Result<Vec<RecExpr<OriginLang<L>>>, String> {
-    let start_size = AstSize.cost_rec(seed_expr);
-    let (max_size, package) = WholePackage::build(
-        result,
-        start_size,
-        args.size_search_step,
-        args.size_search_steps,
-        args.n_samples,
-    )
-    .map_err(|tried_max_size| {
-        format!(
-            "samples construction found too few terms after {} retries \
-                 (max_size={})",
-            args.size_search_steps, tried_max_size
-        )
-    })?;
-    eprintln!(
-        "DEBUG: PEAK RSS AFTER ANALYSIS: {}",
-        utils::peak_rss_bytes()
-    );
-    eprintln!("Sampling package succeeded with max_size {max_size}!");
-    package.log_root_counts();
-    package
-        .draw_samples(args.n_samples, policy, [args.seed, 0])
-        .map_err(|e| format!("policy {policy} failed to draw samples: {e}"))
+        .draw_samples(args.n_samples, args.policy, [args.seed, 0])
+        .map_err(|e| format!("policy {} failed to draw samples: {e}", args.policy))
 }
 
 #[derive(Serialize, Debug, Clone)]

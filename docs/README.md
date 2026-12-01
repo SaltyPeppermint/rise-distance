@@ -25,6 +25,6 @@ docs/
    the generic `LayerTable` dynamic program (including cyclic e-graphs) and
    shared `MinSizes` / `RootBudgets`.
 5. **Size search & package build:** [Root-restricted novel-size search and exact package construction](counting/novel_size_search.md) —
-   geometric cap doubling, memory behavior of `search_step` / `search_steps`,
+   geometric cap doubling, memory behavior of `search_step` and intrinsic/resource bounds,
    budget-aware match enumeration, simultaneous whole/joint scanning, and
    final-size pruning.

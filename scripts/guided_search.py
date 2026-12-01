@@ -138,10 +138,6 @@ class SearchArgs(ReplayArgs):
         description="How `sampling_retries` step down the iterations (see `run_capped`).",
     )
 
-    size_search_steps: int = Field(
-        default=200, ge=0, description="How many exact-size-search increments to allow."
-    )
-
     sample_policy: SamplePolicy = Field(
         default=SamplePolicy.Count, description="pool sampling policy."
     )
@@ -173,7 +169,6 @@ class SearchArgs(ReplayArgs):
             language=language,
             seed=self.seed,
             policy=self.sample_policy,
-            size_search_steps=self.size_search_steps,
             frontier=self.frontier,
         )
 

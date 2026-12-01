@@ -6,14 +6,17 @@ extractable from `curr` that cannot be extracted from any e-class in `prev`),
 and retain just the tables needed to draw from it.
 
 The challenge is that we do not know that winning size in advance. If we
-immediately build match tables and size-layered DP histograms up to the maximum
-allowed size (`cap`), we pay peak memory for `cap` even when the answer is
+immediately build match tables and size-layered DP histograms up to a large
+upfront size cap, we pay peak memory for that cap even when the answer is
 small.
 
 `FrontierPackage::build` solves this by **growing the size cap geometrically**
-from `min(root) + search_step` up to `cap = start_size + search_steps`,
-advancing whole and joint counts layer by layer until the threshold is met, and
-then pruning the retained tables down to the exact winning size.
+from `min(root)` (bounded internally by the exact acyclic maximum AST size when
+no cycle is reachable and unchanged-subgraph detection when all reachable nodes
+match `prev` 1-to-1, while wall-clock timeouts and cgroup memory caps are
+enforced externally by the driver), advancing whole and joint counts layer
+by layer until the threshold is met, and then pruning the retained tables down
+to the exact winning size.
 
 > **Prerequisites & related docs:**
 > - Read [layered_counting.md](layered_counting.md) first for `LayerTable`,
@@ -26,35 +29,37 @@ then pruning the retained tables down to the exact winning size.
 ## Where the code lives
 
 - [src/sampling/count/budgets.rs](../../src/sampling/count/budgets.rs) —
-  `MinSizes`, `RootBudgets`, and `doubling_caps`.
+  `MinSizes`, `RootBudgets`, `ReachableSummary`, `reachable_summary`, and `doubling_caps`.
 - [src/sampling/count/mod.rs](../../src/sampling/count/mod.rs) —
   generic `LayerTable` size-layered DP kernel.
 - [src/sampling/count/novel.rs](../../src/sampling/count/novel.rs) —
   `NovelTermCount::build`, `enumerate_matches`, `step_joint`, `prune_matches`,
   and `NovelTermCount::assemble`.
 - [src/sampling/draw/frontier.rs](../../src/sampling/draw/frontier.rs) —
-  `FrontierPackage::build`, package retention, and diagnostics.
+  `FrontierPackage::build` and package retention.
 
 ---
 
 ## 1. End-to-end build flow
 
 ```text
-cap       = start_size + search_steps
 min_sizes = MinSizes::new(curr)              // one AstSize pass, reused throughout
 root_min  = min_sizes.get(root)
+summary   = reachable_summary(curr, root)    // exact acyclic max_size, reachable counts
 
-for try_cap in doubling_caps(root_min, cap, search_step):
+for try_cap in doubling_caps(root_min, summary.max_size, search_step):
     try_budgets = min_sizes.budgets_for(curr, root, try_cap)
 
     // 1. Enumerate matches against `prev`, then drop `prev` before DP allocates.
     prev_lookup = prev_boundary.prev_index(curr)
-    matches     = enumerate_matches(curr, prev_lookup, try_budgets)
+    (matches, all_unchanged) = enumerate_matches(curr, prev_lookup, try_budgets, summary)
     drop(prev_lookup)
+    if all_unchanged:
+        return Err(0)
 
     // 2. Step whole and joint LayerTables together, one size at a time.
     term_count = 0
-    for s in 1..=try_cap:
+    for s in 1..=try_budgets.limit():
         whole::step(curr, try_budgets, whole, s)
         root_non_novel = step_joint(curr, matches, try_budgets, joint, s)
         novel = whole(root, s) - root_non_novel
@@ -68,7 +73,7 @@ for try_cap in doubling_caps(root_min, cap, search_step):
             final_budgets.prune_histograms(joint)
             return Ok((s, NovelTermCount::assemble(whole, joint, matches)))
 
-return Err(cap)
+return Err(last_term_count)
 ```
 
 Key properties of this loop:
@@ -86,14 +91,12 @@ loop, without `prev_lookup`, match enumeration, or joint counting.
 
 ---
 
-## 2. How `search_step` and `search_steps` drive memory
+## 2. How `search_step` and intrinsic/resource bounds drive memory
 
-Two parameters control the search window:
-
-- **`search_step` (`initial_step`):** initial headroom above `min(root)`.
-  `doubling_caps` tries `root_min + step`, `root_min + 2*step`,
-  `root_min + 4*step`, ..., clamping the final attempt to `cap`.
-- **`search_steps`:** sets the hard upper bound `cap = start_size + search_steps`.
+`search_step` (`initial_step`) sets the initial headroom added to `min(root)`
+after trying `min(root)` itself: `doubling_caps` tries `root_min`,
+`root_min + step`, `root_min + 2*step`, `root_min + 4*step`, ..., clamped to
+`summary.max_size` when the reachable subgraph is acyclic.
 
 Every attempt sizes its data structures against `try_cap`. Raising `try_cap`
 increases memory in three places:
@@ -114,17 +117,13 @@ increases memory in three places:
 
 - **When the search succeeds quickly:** Geometric doubling keeps `try_cap`
   small (at most roughly double the needed headroom), and the inner loop stops
-  as soon as `term_count >= min_extractable`. You never allocate full-`cap`
-  match tables or DP layers.
-- **When the search fails:** The loop eventually reaches `try_cap == cap` and
-  runs all `cap` layers over the full cap-admitted graph before returning
-  `Err(cap)`.
-
-> **Practical trap:** Raising `search_steps` bounds the cost of *failing*, and
-> that cost grows superlinearly (more layers × more classes × denser
-> histograms). Under an external RSS limit, widening `search_steps` to rescue
-> borderline start terms can turn terms that used to fail cleanly with "too few
-> terms" into OOM kills—because the give-up path is the most expensive path.
+  as soon as `term_count >= min_extractable`. You never allocate unnecessarily
+  large match tables or DP layers.
+- **When the search has no solution:** Acyclic subgraphs stop at their exact
+  maximum AST size, unchanged cyclic subgraphs exit as soon as `try_budgets`
+  covers every reachable e-node (`all_unchanged`), and cyclic graphs with
+  insufficient novel terms are bounded externally by the driver's wall-clock
+  timeout and cgroup RSS cap.
 
 ---
 
@@ -144,7 +143,7 @@ budgeted classes while querying the **complete** `prev_lookup` (previous
 classes are never filtered by a previous root):
 
 ```text
-function enumerate_matches(curr, prev_lookup, budgets):
+function enumerate_matches(curr, prev_lookup, budgets, summary):
     cover   : Map<Id, Set<PrevId>> = empty
     matches : Map<(Id, usize), List<NodeMatch>> = empty
 
@@ -166,7 +165,11 @@ function enumerate_matches(curr, prev_lookup, budgets):
                             changed = true
     until not changed
 
-    return matches
+    all_unchanged =
+        matches.len() == summary.nodes
+        and cover.len() == summary.classes
+        and every c in cover has cover[c].len() == 1
+    return (matches, all_unchanged)
 ```
 
 ### Why rooted enumeration is complete
@@ -253,9 +256,9 @@ Only states unreachable from `(root, M)` are dropped.
 
 ### Diagnostics
 
-`FrontierPackage::build` prints a diagnostic to `stderr` only on failure (when
-`cap` is exhausted with fewer than `min_extractable` novel terms, or when
-`novel[root]` is empty). Successful builds stay silent; call `log_root_counts`
+`FrontierPackage::build` returns `Err(found)` with the number of novel terms
+found when fewer than `min_extractable` exist, which `sample` formats and
+logs to `stderr`. Successful builds stay silent; call `log_root_counts`
 explicitly when you want a sorted frontier-size histogram.
 
 ### Verification
