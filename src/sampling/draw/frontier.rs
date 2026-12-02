@@ -227,12 +227,10 @@ fn completes_some_match(profile: &[State], matches: &[NodeMatch]) -> bool {
     })
 }
 
-/// Final e-graph and complete count tables for frontier sample construction.
-///
-/// Construction consumes [`EqsatResult`] and discards its run metadata.
-pub type FrontierPackage<L, N> = Package<L, N, NovelTermCount>;
+/// Borrowed e-graph and complete count tables for frontier sample construction.
+pub type FrontierPackage<'a, L, N> = Package<'a, L, N, NovelTermCount>;
 
-impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
+impl<'a, L: Language, N: Analysis<L>> FrontierPackage<'a, L, N> {
     /// Build a package ending at the smallest novel root size that makes at
     /// least `min_extractable` novel terms available.
     ///
@@ -246,12 +244,12 @@ impl<L: Language, N: Analysis<L>> FrontierPackage<L, N> {
     /// Returns `Err(found)` with the number of novel terms found if the graph
     /// has fewer than `min_extractable` novel terms or package assembly fails.
     pub fn build(
-        result: EqsatResult<L, N>,
+        result: &'a EqsatResult<L, N>,
         search_step: usize,
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
-        let (egraph, root, prev_boundary) = result.into_curr_and_boundary();
-        Self::build_with(egraph, root, |eg, r| {
+        let prev_boundary = result.prev_boundary();
+        Self::build_with(result.curr(), result.root(), |eg, r| {
             NovelTermCount::build(
                 eg,
                 || prev_boundary.prev_index(eg),
@@ -280,7 +278,7 @@ mod tests {
         // 5, 7, 9, ... asking for 3 sizes must yield max_size = 9.
         let result = test_helpers::cyclic_add_eqsat_result();
         let (used_max_size, package) =
-            FrontierPackage::build(result, 2, 3).expect("build should succeed");
+            FrontierPackage::build(&result, 2, 3).expect("build should succeed");
 
         assert_eq!(used_max_size, 9);
         let mut keys = package.root_histogram().keys().copied().collect::<Vec<_>>();

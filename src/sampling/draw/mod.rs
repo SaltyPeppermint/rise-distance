@@ -67,18 +67,16 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Drawer<L> for GraphDrawer
     }
 }
 
-/// Final e-graph and count tables for sample construction.
-///
-/// Construction consumes [`crate::eqsat::EqsatResult`] and discards its run metadata.
-pub struct Package<L: Language, N: Analysis<L>, C> {
-    egraph: EGraph<L, N>,
+/// Borrowed e-graph and count tables for sample construction.
+pub struct Package<'a, L: Language, N: Analysis<L>, C> {
+    egraph: &'a EGraph<L, N>,
     counts: C,
     root: Id,
 }
 
-impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Package<L, N, C> {
+impl<'a, L: Language, N: Analysis<L>, C: CountTable<L, N>> Package<'a, L, N, C> {
     pub(super) fn build_with<F>(
-        egraph: EGraph<L, N>,
+        egraph: &'a EGraph<L, N>,
         root: Id,
         count_fn: F,
     ) -> Result<(usize, Self), BigUint>
@@ -86,7 +84,7 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Package<L, N, C> {
         F: FnOnce(&EGraph<L, N>, Id) -> Result<(usize, C), BigUint>,
     {
         let root = egraph.find(root);
-        let (max_size, counts) = count_fn(&egraph, root)?;
+        let (max_size, counts) = count_fn(egraph, root)?;
         counts.root_histogram(root).ok_or(BigUint::ZERO)?;
         Ok((
             max_size,
@@ -99,7 +97,7 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> Package<L, N, C> {
     }
 }
 
-impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> SamplePackage<L> for Package<L, N, C> {
+impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> SamplePackage<L> for Package<'_, L, N, C> {
     /// Root-term counts by size.
     ///
     /// # Panics
@@ -117,7 +115,7 @@ impl<L: Language, N: Analysis<L>, C: CountTable<L, N>> SamplePackage<L> for Pack
         policy: Policy,
         seed: [u64; 2],
     ) -> Result<Vec<Guide<L>>, DrawingError> {
-        GraphDrawer::new(&self.counts, &self.egraph, self.root, policy.into())
+        GraphDrawer::new(&self.counts, self.egraph, self.root, policy.into())
             .draw_for_policy(count, policy, seed)
     }
 }

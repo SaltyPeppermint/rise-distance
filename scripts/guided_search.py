@@ -76,6 +76,14 @@ class BackoffPolicy(StrEnum):
     LINEAR = "linear"
 
 
+class FrontierPolicy(StrEnum):
+    """Which part of the guide e-graph `sample` draws from."""
+
+    WHOLE = "whole"
+    FRONTIER = "frontier"
+    MIXED = "mixed"
+
+
 class SearchArgs(ReplayArgs):
     """`ReplayArgs` plus the flags of the search itself."""
 
@@ -142,8 +150,12 @@ class SearchArgs(ReplayArgs):
         default=SamplePolicy.Count, description="pool sampling policy."
     )
 
-    frontier: bool = Field(
-        default=False, description="Sample only the frontier of terms, not the whole egraph"
+    frontier: FrontierPolicy = Field(
+        default=FrontierPolicy.WHOLE,
+        description=(
+            "Which part of the guide e-graph to sample: `whole`, `frontier`, "
+            "or `mixed` (50/50 whole then frontier, interleaved)."
+        ),
     )
 
     full_union: bool = Field(
@@ -156,6 +168,13 @@ class SearchArgs(ReplayArgs):
     def validate_search_budget(self) -> SearchArgs:
         if self.max_pair_time is None and self.max_attempts is None:
             raise ValueError("give at least one of max_pair_time and max_attempts")
+        if (
+            self.frontier is FrontierPolicy.MIXED
+            and (self.tree_width * self.guides_per_attempt) % 2 != 0
+        ):
+            raise ValueError(
+                "mixed frontier sampling requires an even tree_width * guides_per_attempt"
+            )
         return self
 
     @property

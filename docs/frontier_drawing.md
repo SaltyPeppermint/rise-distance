@@ -21,7 +21,7 @@ It achieves this by plugging a **two-state tree automaton** into the exact same
 
 > **Where the code lives:**
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
->   `FrontierPackage` (`Package<L, N, NovelTermCount>`), `FrontierContext`,
+>   `FrontierPackage` (`Package<'a, L, N, NovelTermCount>`), `FrontierContext`,
 >   `State`, `Branch`, `completes_some_match`
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — shared
 >   `Package`, `GraphDrawer`, `CountTable`, `Drawer`, `SamplePackage`, `draw_children`
@@ -239,7 +239,7 @@ pre-order path in `SampledTrie`.
 // Grow budgets geometrically from `min(root)` until at least `min_extractable`
 // novel terms are available, then prune tables to `max_size`.
 let (max_size, package) = FrontierPackage::build(
-    result,
+    &result,
     search_step,
     min_extractable,
 )?;

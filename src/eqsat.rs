@@ -138,6 +138,14 @@ impl<L: Language, N: Analysis<L>> EqsatResult<L, N> {
         &self.curr
     }
 
+    pub(crate) const fn root(&self) -> Id {
+        self.root
+    }
+
+    pub(crate) const fn prev_boundary(&self) -> Boundary {
+        self.prev_boundary
+    }
+
     /// Per-iteration metadata, starting with the initial e-graph iteration.
     #[must_use]
     pub const fn iterations(&self) -> &[Iteration<Boundary>] {
@@ -159,17 +167,6 @@ impl<L: Language, N: Analysis<L>> EqsatResult<L, N> {
     #[must_use]
     pub const fn peak_allocated(&self) -> u64 {
         self.peak_allocated
-    }
-
-    /// Consume the result and return the final egraph together with the root id.
-    #[must_use]
-    pub fn into_curr(self) -> (EGraph<L, N>, Id) {
-        (self.curr, self.root)
-    }
-
-    /// Consume the result and return the final egraph, root id, and previous boundary.
-    pub(crate) fn into_curr_and_boundary(self) -> (EGraph<L, N>, Id, Boundary) {
-        (self.curr, self.root, self.prev_boundary)
     }
 }
 

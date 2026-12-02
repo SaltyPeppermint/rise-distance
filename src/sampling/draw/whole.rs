@@ -104,13 +104,11 @@ impl<L: Language, N: Analysis<L>> CountTable<L, N> for ClassHistograms {
     }
 }
 
-/// Final e-graph and complete count tables for whole-graph sample
+/// Borrowed e-graph and complete count tables for whole-graph sample
 /// construction.
-///
-/// Construction consumes [`EqsatResult`] and discards its run metadata.
-pub type WholePackage<L, N> = Package<L, N, ClassHistograms>;
+pub type WholePackage<'a, L, N> = Package<'a, L, N, ClassHistograms>;
 
-impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
+impl<'a, L: Language, N: Analysis<L>> WholePackage<'a, L, N> {
     /// Build a package ending at the smallest root size that makes at least
     /// `min_extractable` terms available.
     ///
@@ -124,12 +122,11 @@ impl<L: Language, N: Analysis<L>> WholePackage<L, N> {
     /// Returns `Err(found)` with the total extractable terms found if the
     /// graph has fewer than `min_extractable` terms or package assembly fails.
     pub fn build(
-        result: EqsatResult<L, N>,
+        result: &'a EqsatResult<L, N>,
         search_step: usize,
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
-        let (egraph, root) = result.into_curr();
-        Self::build_with(egraph, root, |eg, r| {
+        Self::build_with(result.curr(), result.root(), |eg, r| {
             whole::count(eg, r, search_step, min_extractable)
         })
     }
@@ -163,7 +160,7 @@ mod tests {
         // would yield 9).
         let result = test_helpers::cyclic_add_eqsat_result();
         let (used_max_size, package) =
-            WholePackage::build(result, 2, 3).expect("build should succeed");
+            WholePackage::build(&result, 2, 3).expect("build should succeed");
 
         assert_eq!(used_max_size, 5);
         let mut keys = package.root_histogram().keys().copied().collect::<Vec<_>>();
@@ -179,7 +176,7 @@ mod tests {
             |g| (g.add(math::sym("a")), ()),
             |_, _, ()| {},
         );
-        let Err(found) = WholePackage::build(result, 2, 3) else {
+        let Err(found) = WholePackage::build(&result, 2, 3) else {
             panic!("a single term cannot satisfy a threshold of 3");
         };
 

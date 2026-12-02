@@ -20,7 +20,7 @@ and frontier sampling:
 >   `GraphDrawer`, `CountTable`, `Drawer` trait, `SamplePackage` trait,
 >   `draw_children`
 > - [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) —
->   `WholePackage` (`Package<L, N, ClassHistograms>`) and `WholeContext`
+>   `WholePackage` (`Package<'a, L, N, ClassHistograms>`) and `WholeContext`
 > - [`src/sampling/weigher.rs`](../src/sampling/weigher.rs) — `Choice` and
 >   `Weigher` (`Count` / `Uniform`)
 > - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`

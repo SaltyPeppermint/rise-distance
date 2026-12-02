@@ -6,7 +6,7 @@
 
 use std::fmt::Display;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
 use num_bigint::BigUint;
 use serde::Serialize;
@@ -61,9 +61,18 @@ struct Args {
     #[arg(long, value_enum)]
     policy: Policy,
 
-    /// Take from the frontier
-    #[arg(long, default_value_t = false)]
-    frontier: bool,
+    /// Which part of the e-graph to sample from (`whole`, `frontier`, or `mixed`).
+    #[arg(long, value_enum, default_value_t = FrontierPolicy::Whole)]
+    frontier: FrontierPolicy,
+}
+
+/// Which part of the guide e-graph `sample` draws from.
+#[derive(Copy, Clone, Debug, Default, ValueEnum)]
+enum FrontierPolicy {
+    #[default]
+    Whole,
+    Frontier,
+    Mixed,
 }
 
 fn main() {
@@ -143,16 +152,41 @@ where
          {final_live_heap} live-heap bytes"
     );
 
-    let samples = if args.frontier {
-        draw_from_package(
+    let samples = match args.frontier {
+        FrontierPolicy::Whole => draw_from_package(
             args,
-            FrontierPackage::build(result, args.size_search_step, args.n_samples),
-        )?
-    } else {
-        draw_from_package(
+            args.n_samples,
+            WholePackage::build(&result, args.size_search_step, args.n_samples),
+        )?,
+        FrontierPolicy::Frontier => draw_from_package(
             args,
-            WholePackage::build(result, args.size_search_step, args.n_samples),
-        )?
+            args.n_samples,
+            FrontierPackage::build(&result, args.size_search_step, args.n_samples),
+        )?,
+        FrontierPolicy::Mixed => {
+            if args.n_samples == 0 || !args.n_samples.is_multiple_of(2) {
+                return Err(format!(
+                    "mixed sampling requires a non-zero even n_samples, got {}",
+                    args.n_samples
+                ));
+            }
+            let half = args.n_samples / 2;
+            let whole = draw_from_package(
+                args,
+                half,
+                WholePackage::build(&result, args.size_search_step, half),
+            )?;
+            let frontier = draw_from_package(
+                args,
+                half,
+                FrontierPackage::build(&result, args.size_search_step, half),
+            )?;
+            whole
+                .into_iter()
+                .zip(frontier)
+                .flat_map(|(a, b)| [a, b])
+                .collect()
+        }
     };
     eprintln!(
         "DEBUG: PEAK RSS AFTER SAMPLING: {}",
@@ -172,12 +206,12 @@ where
 
 fn draw_from_package<L: Language, P: SamplePackage<L>>(
     args: &Args,
+    n_samples: usize,
     built: Result<(usize, P), BigUint>,
 ) -> Result<Vec<Guide<L>>, String> {
     let (max_size, package) = built.map_err(|found| {
         format!(
-            "samples construction failed: found insufficient ({found}) extractable terms when {} were expected",
-            args.n_samples
+            "samples construction failed: found insufficient ({found}) extractable terms when {n_samples} were expected",
         )
     })?;
     eprintln!(
@@ -187,7 +221,7 @@ fn draw_from_package<L: Language, P: SamplePackage<L>>(
     eprintln!("Sampling package succeeded with max_size {max_size}!");
     package.log_root_counts();
     package
-        .draw_samples(args.n_samples, args.policy, [args.seed, 0])
+        .draw_samples(n_samples, args.policy, [args.seed, 0])
         .map_err(|e| format!("policy {} failed to draw samples: {e}", args.policy))
 }
 

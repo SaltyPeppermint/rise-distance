@@ -26,7 +26,7 @@ MEASURE_ORDER = ("first success", "whole search")
 # Ordered: tuple position sets grouped-bar slots and legend order.
 BRUTE_COST_OUTCOMES = ("guided failed", "guided proved")
 PAIR_OUTCOMES = ("eventually proved", "never proved")
-MENU_ORDER = ("whole", "frontier")
+MENU_ORDER = ("whole", "frontier", "mixed")
 MENU_OUTCOME_ORDER = ("both", "whole only", "frontier only", "neither")
 
 STRATEGY = "strategy"
@@ -69,9 +69,8 @@ def _settings(config: dict) -> dict[str, str]:
         key: "∞" if config[key] is None else f"{config[key]:g}"
         for key in ("max_attempts", "max_pair_time", "max_attempt_time")
     }
-    frontier = "frontier" if config["frontier"] else "whole"
     return {
-        STRATEGY: f"{config['search_policy']} · {frontier}",
+        STRATEGY: f"{config['search_policy']} · {config['frontier']}",
         "language": config["language"],
         "tree_width": f"tree_width={config['tree_width']}",
         "sampling": config["sample_policy"],
@@ -566,9 +565,7 @@ def egraph_density(
     )
     seed_map = {run.directory.name: run.config["seed"] for run in runs}
     policy_map = {run.directory.name: run.config["search_policy"] for run in runs}
-    menu_map = {
-        run.directory.name: "frontier" if run.config["frontier"] else "whole" for run in runs
-    }
+    menu_map = {run.directory.name: run.config["frontier"] for run in runs}
     data = (
         frame.select("run", "setting", "pair", "start", "guided_success")
         .join(root, on="start", how="inner")
@@ -611,7 +608,8 @@ def egraph_density(
     )
 
     menus = set(binned["menu"].unique().to_list())
-    if not set(MENU_ORDER).issubset(menus):
+    paired_menus = ("whole", "frontier")
+    if not set(paired_menus).issubset(menus):
         return rates, pl.DataFrame(
             schema={
                 "search_policy": pl.String,
@@ -629,7 +627,7 @@ def egraph_density(
         on="menu",
         index=["search_policy", "setting", "seed", "pair", "bin", "density_bin"],
         values="guided_success",
-    ).drop_nulls(subset=list(MENU_ORDER))
+    ).drop_nulls(subset=list(paired_menus))
     paired = (
         wide.with_columns(
             pl.when(pl.col("whole") & pl.col("frontier"))
