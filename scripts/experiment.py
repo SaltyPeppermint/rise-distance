@@ -196,7 +196,7 @@ async def generate_problems(slots: PrioritySemaphore, language: str, problems: P
         max_time=300,
         max_memory="500M",
         min_rss="500M",
-        max_rss="1G",
+        max_rss="2G",
         goals=2,
         output=problems,
     )
