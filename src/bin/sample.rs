@@ -133,8 +133,11 @@ where
         .unwrap_or_else(|e| panic!("Failed to parse start term '{}': {e}", args.start));
 
     // Replay the guide phase under the effective limits the driver computed;
-    // the replay ends at whichever limit trips first.
-    let result = eqsat::run(&start, rules.iter(), &args.eqsat).ok_or("Eqsat failed")?;
+    // the replay ends at whichever limit trips first. `Whole` sampling never
+    // queries `prev`, so skip allocating rolling frontier snapshots there.
+    let track_prev = !matches!(args.sample_region, SampleRegion::Whole);
+    let result =
+        eqsat::run(&start, rules.iter(), &args.eqsat, track_prev).ok_or("Eqsat failed")?;
 
     eprintln!("DEBUG: PEAK RSS AFTER EQSAT: {}", utils::peak_rss_bytes());
     let stop_reason = format!("{:?}", result.stop_reason());

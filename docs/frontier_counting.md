@@ -21,8 +21,8 @@ are used to draw novel terms directly without rejection.
 > **Where the code lives:**
 > - [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) —
 >   `NovelTermCount`, `NovelScan`, `NodeMatch`, `enumerate_matches`
-> - [`src/previous.rs`](../src/previous.rs) — `PrevId`, `PrevIndex`,
->   `PreviousLookup` (replaying union history to index `prev`)
+> - [`src/previous.rs`](../src/previous.rs) — `PrevId`, `PrevSnapshot`,
+>   `PrevIndex`, `PreviousLookup` (compact boundary snapshots to index `prev`)
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
 >   `FrontierPackage::build`
 
@@ -62,15 +62,22 @@ summing $\text{joint}(c, pc, s)$ over $pc$ **never double-counts**.
 
 ---
 
-## 2. How `prev` is represented (`PrevIndex`)
+## 2. How `prev` is represented (`PrevSnapshot` and `PrevIndex`)
 
 Keeping a full clone of `prev` in memory alongside `curr` and the DP tables
-would double peak memory. Instead, `EqsatResult` records a lightweight boundary
-(`raw_node_count`, `union_event_count`) from the patched `egg` union-event log.
+would double peak memory. Instead, during `eqsat::run` (when frontier sampling
+is requested), a `Runner` hook maintains a two-slot rolling window
+(`RollingSnapshots`) of the latest two distinct rebuilt boundaries, detected via
+the exact invariant `effective_unions = egraph.nodes().len() - egraph.number_of_classes()`.
 
-When match enumeration needs to query `prev`, `prev_boundary.prev_index(curr)`
-replays those first `union_event_count` unions over the first `raw_node_count`
-raw nodes to build a compact hashcons map `PrevIndex` (`L -> PrevId`).
+Each `PrevSnapshot` stores an exact-sized `Box<[Id]>` (`4 * raw_node_count`
+bytes, zero `Vec` capacity slack) mapping each raw node ID `0..raw_node_count`
+to its canonical owner `egraph.find(raw_id)` at that boundary.
+
+As soon as `runner.run` finishes, the unused rolling slot is dropped immediately.
+When match enumeration needs to query `prev`, `result.prev_index()` translates
+the first `raw_node_count` entries of `curr.nodes()` through `PrevSnapshot` to
+build a compact hashcons map `PrevIndex` (`L -> PrevId`).
 
 Crucially, `NovelTermCount::build` **drops `PrevIndex` immediately after match
 enumeration finishes**, *before* `whole` and `joint` allocate their DP tables,

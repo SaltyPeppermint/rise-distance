@@ -248,11 +248,10 @@ impl<'a, L: Language, N: Analysis<L>> FrontierPackage<'a, L, N> {
         search_step: usize,
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
-        let prev_boundary = result.prev_boundary();
         Self::build_with(result.curr(), result.root(), |eg, r| {
             NovelTermCount::build(
                 eg,
-                || prev_boundary.prev_index(eg),
+                || result.prev_index(),
                 r,
                 search_step,
                 min_extractable,

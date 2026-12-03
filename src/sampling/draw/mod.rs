@@ -315,24 +315,23 @@ pub(super) mod test_helpers {
 
     use crate::eqsat::EqsatResult;
     use crate::langs::math::{self, Math};
+    use crate::previous::PrevSnapshot;
 
-    /// Build an [`EqsatResult`] by recording the boundary after `build_prev`
+    /// Build an [`EqsatResult`] by capturing the snapshot after `build_prev`
     /// and then applying `mutate_curr` before rebuilding.
     pub(super) fn eqsat_result_from_boundary<L: Language, S>(
         build_prev: impl FnOnce(&mut EGraph<L, ()>) -> (Id, S),
         mutate_curr: impl FnOnce(&mut EGraph<L, ()>, Id, S),
     ) -> EqsatResult<L, ()> {
         let mut graph = EGraph::<L, ()>::new(());
-        graph.enable_union_event_recording();
         let (root, state) = build_prev(&mut graph);
         graph.rebuild();
-        let prev_raw_node_count = graph.nodes().len();
-        let prev_union_event_count = graph.union_event_count();
+        let prev_snapshot = PrevSnapshot::capture(&graph);
 
         mutate_curr(&mut graph, root, state);
         graph.rebuild();
 
-        EqsatResult::new_for_tests(graph, root, prev_raw_node_count, prev_union_event_count)
+        EqsatResult::new_for_tests(graph, root, prev_snapshot)
     }
 
     /// Build the cyclic `a == (+ a b)` result whose previous boundary is the

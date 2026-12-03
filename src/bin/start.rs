@@ -2,13 +2,13 @@ use std::fmt::Display;
 use std::time::Instant;
 
 use clap::Parser;
-use egg::{Analysis, Iteration, Language, RecExpr, Rewrite, StopReason};
+use egg::{Analysis, Iteration, Language, RecExpr, Rewrite};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::{self, EqsatConfig};
+use rise_distance::eqsat::{self, EqsatConfig, StopReason};
 use rise_distance::generator::{Samplable, SizeUniformSampler};
 use rise_distance::langs::{Lang, math, prop};
 
@@ -106,7 +106,7 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
     let runner = config.build_runner().with_expr(expr);
 
     let start = Instant::now();
-    let Some((r, mem_report)) = eqsat::run_catching_panic(runner, rules) else {
+    let Some(finished) = eqsat::run_catching_panic(runner, rules) else {
         eprintln!("panic caught in iter_check_hook for expr: {expr}");
         eprintln!("It is safe to ignore the output of egg here");
         return None;
@@ -115,7 +115,7 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
 
     // Resource exhaustion passes; saturation does not.
     if !matches!(
-        r.stop_reason.as_ref()?,
+        &finished.stop_reason,
         StopReason::IterationLimit(_)
             | StopReason::NodeLimit(_)
             | StopReason::TimeLimit(_)
@@ -124,14 +124,13 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
         return None;
     }
 
-    let stop_reason = r.stop_reason?;
-
+    let mem_report = finished.memory;
     Some(Measurement {
-        iterations: r.iterations,
+        iterations: finished.runner.iterations,
         eqsat_mem_tracking_allocated: mem_report.final_reading,
         eqsat_mem_tracking_peak_allocated: mem_report.peak_reading,
         eqsat_memory_limit: mem_report.absolute_limit,
         stop_time,
-        stop_reason,
+        stop_reason: finished.stop_reason,
     })
 }
