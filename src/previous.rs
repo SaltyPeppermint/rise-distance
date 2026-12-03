@@ -1,6 +1,6 @@
 //! Compact lookup index and rolling boundary snapshots for an earlier e-graph state.
 
-use egg::{Analysis, EGraph, Id, Language};
+use egg::{Analysis, EGraph, Id, IterationData, Language, Runner};
 use foldhash::fast::FixedState;
 use serde::Serialize;
 
@@ -54,6 +54,15 @@ impl Boundary {
             raw_node_count: egraph.nodes().len(),
             class_count: egraph.number_of_classes(),
         }
+    }
+}
+
+/// Recorded at the end of each iteration, after apply and rebuild, so every
+/// logged boundary describes a clean e-graph.
+impl<L: Language, N: Analysis<L>> IterationData<L, N> for Boundary {
+    fn make(runner: &Runner<L, N, Self>) -> Self {
+        debug_assert!(runner.egraph.clean, "iteration boundary must be clean");
+        Self::of(&runner.egraph)
     }
 }
 
