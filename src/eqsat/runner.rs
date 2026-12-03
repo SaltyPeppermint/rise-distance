@@ -8,7 +8,7 @@ use egg::{
 use crate::eqsat::memory::{
     DEFERRED_MEMORY_SENTINEL, MEMORY_LIMIT_SENTINEL, MemoryReport, MemoryScheduler, MemoryState,
 };
-use crate::eqsat::{AttemptError, FinishedRun, RunStats, StopReason};
+use crate::eqsat::{FinishedRun, GoalRun, RunStats, StopReason};
 use crate::origin::Guide;
 use crate::utils::HashMap;
 
@@ -187,13 +187,13 @@ impl<L: Language, N: Analysis<L>, D: IterationData<L, N>> TrackedRunner<L, N, D>
 
 impl<L: Language + 'static, N: Analysis<L>> TrackedRunner<L, N, ()> {
     /// Run `rules` until `goal` is reached or a limit stops the run, then report
-    /// the final e-graph.
+    /// the final e-graph. Returns `None` if the run panicked.
     pub fn run_until_goal(
         mut self,
         goal: RecExpr<L>,
         rules: &[Rewrite<L, N>],
         context: std::fmt::Arguments,
-    ) -> Result<RunStats, AttemptError> {
+    ) -> Option<GoalRun> {
         fn goal_reached<L: Language, N: Analysis<L>>(
             goal: &RecExpr<L>,
             egraph: &EGraph<L, N>,
@@ -220,7 +220,7 @@ impl<L: Language + 'static, N: Analysis<L>> TrackedRunner<L, N, ()> {
 
         let Some(mut finished) = self.run_catching_panic(rules) else {
             eprintln!("Panic caught during verification for {context}");
-            return Err(AttemptError::PanicWhileAttempt);
+            return None;
         };
         finished.runner.egraph.rebuild();
         let root = finished.runner.roots[0];
@@ -232,14 +232,11 @@ impl<L: Language + 'static, N: Analysis<L>> TrackedRunner<L, N, ()> {
             allocated: finished.memory.final_reading,
             peak_allocated: finished.memory.peak_reading,
         };
-        if reached {
-            Ok(stats)
-        } else {
-            Err(AttemptError::Unreached {
-                stop_reason: finished.stop_reason,
-                stats,
-            })
-        }
+        Some(GoalRun {
+            reached,
+            stop_reason: finished.stop_reason,
+            stats,
+        })
     }
 }
 

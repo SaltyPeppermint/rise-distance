@@ -8,8 +8,6 @@ use std::time::Duration;
 
 use egg::{Analysis, EGraph, Id, Iteration, IterationData, Language, RecExpr, Rewrite, Runner};
 use serde::{Deserialize, Serialize};
-use strum::Display;
-use thiserror::Error;
 
 use crate::eqsat::runner::TrackedRunner;
 use crate::origin::Guide;
@@ -54,14 +52,12 @@ pub struct RunStats {
     pub peak_allocated: u64,
 }
 
-#[derive(Debug, Error, Display, Serialize, Clone)]
-pub enum AttemptError {
-    Unreached {
-        stop_reason: StopReason,
-        #[serde(flatten)]
-        stats: RunStats,
-    },
-    PanicWhileAttempt,
+/// Outcome of a goal-directed eqsat run that did not panic.
+#[derive(Debug, Clone)]
+pub struct GoalRun {
+    pub reached: bool,
+    pub stop_reason: StopReason,
+    pub stats: RunStats,
 }
 
 /// Eqsat limits and shared `--max-*` CLI arguments.
@@ -219,22 +215,19 @@ impl EqsatConfig {
     }
 
     /// Run eqsat from unioned `guides` and check whether `goal` is reached.
-    /// Returns [`RunStats`] if reached, an error otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AttemptError`] if the goal is unreached or the run panics.
+    /// Returns `None` if the run panicked.
     ///
     /// # Panics
     ///
     /// Panics if `guides` is empty.
+    #[must_use]
     pub fn guided<L: Language + 'static, N: Analysis<L> + Default>(
         &self,
         guides: &[Guide<L>],
         goal: RecExpr<L>,
         rules: &[Rewrite<L, N>],
         full_union: bool,
-    ) -> Result<RunStats, AttemptError> {
+    ) -> Option<GoalRun> {
         assert!(!guides.is_empty(), "must have at least one guide");
 
         let runner = self.build_runner();
@@ -269,13 +262,14 @@ impl EqsatConfig {
     }
 
     /// Run single-seed eqsat until `goal` is reached or a limit stops the run.
-    #[expect(clippy::missing_errors_doc)]
+    /// Returns `None` if the run panicked.
+    #[must_use]
     pub fn unguided<L: Language + 'static, N: Analysis<L> + Default>(
         &self,
         start: &RecExpr<L>,
         goal: RecExpr<L>,
         rules: &[Rewrite<L, N>],
-    ) -> Result<RunStats, AttemptError> {
+    ) -> Option<GoalRun> {
         self.runner_from(start)
             .run_until_goal(goal, rules, format_args!("start term: {start:?}"))
     }
@@ -457,12 +451,14 @@ mod tests {
         assert!(
             config
                 .guided::<Math, ()>(&[g1.clone(), g2.clone()], goal.clone(), &[], true)
-                .is_ok()
+                .expect("run does not panic")
+                .reached
         );
         assert!(
-            config
+            !config
                 .guided::<Math, ()>(&[g1, g2], goal, &[], false)
-                .is_err()
+                .expect("run does not panic")
+                .reached
         );
     }
 
@@ -481,7 +477,8 @@ mod tests {
         let result = config.guided::<Math, ConstantFold>(&[guide], goal, &math::rules(), false);
         assert!(matches!(
             result,
-            Err(AttemptError::Unreached {
+            Some(GoalRun {
+                reached: false,
                 stop_reason: StopReason::MemoryLimit(observed),
                 ..
             }) if observed > 0
@@ -502,7 +499,7 @@ mod tests {
 
         let result = config.unguided::<Math, ConstantFold>(&seed, goal, &math::rules());
         assert!(
-            result.is_ok(),
+            result.expect("run does not panic").reached,
             "(+ x 0) and x share the root e-class even after x becomes its representative"
         );
     }

@@ -16,7 +16,6 @@
 //! what makes the two peaks comparable. The driver owns the search loop and its
 //! early stop.
 
-use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{self, BufReader};
 
@@ -25,7 +24,7 @@ use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::{AttemptError, EqsatConfig, RunStats};
+use rise_distance::eqsat::{EqsatConfig, GoalRun};
 use rise_distance::langs::{Lang, math, prop};
 use rise_distance::origin::Guide;
 
@@ -114,7 +113,7 @@ struct AttemptSummary {
     reached: bool,
     panic: bool,
     /// `goal_found`, `panic`, or egg's `StopReason` as `{:?}` (`NodeLimit(1000)`).
-    stop_reason: Cow<'static, str>,
+    stop_reason: String,
     iters: Option<usize>,
     nodes: Option<usize>,
     classes: Option<usize>,
@@ -127,50 +126,47 @@ struct AttemptSummary {
     peak_live_heap: Option<u64>,
 }
 
-impl AttemptSummary {
-    const PANIC: Self = Self {
-        reached: false,
-        panic: true,
-        stop_reason: Cow::Borrowed("panic"),
-        iters: None,
-        nodes: None,
-        classes: None,
-        total_applied: None,
-        eqsat_time: None,
-        final_live_heap: None,
-        peak_live_heap: None,
-    };
-
-    fn measured(reached: bool, stop_reason: Cow<'static, str>, stats: &RunStats) -> Self {
-        Self {
-            reached,
-            panic: false,
-            stop_reason,
-            iters: Some(stats.iterations.len()),
-            nodes: Some(stats.nodes),
-            classes: Some(stats.classes),
-            total_applied: Some(
-                stats
-                    .iterations
-                    .iter()
-                    .flat_map(|i| i.applied.values())
-                    .sum(),
-            ),
-            eqsat_time: Some(stats.iterations.iter().map(|i| i.total_time).sum()),
-            final_live_heap: Some(stats.allocated),
-            peak_live_heap: Some(stats.peak_allocated),
-        }
-    }
-}
-
-impl From<Result<RunStats, AttemptError>> for AttemptSummary {
-    fn from(result: Result<RunStats, AttemptError>) -> Self {
-        match result {
-            Ok(stats) => Self::measured(true, Cow::Borrowed("goal_found"), &stats),
-            Err(AttemptError::Unreached { stop_reason, stats }) => {
-                Self::measured(false, Cow::Owned(format!("{stop_reason:?}")), &stats)
-            }
-            Err(AttemptError::PanicWhileAttempt) => Self::PANIC,
+impl From<Option<GoalRun>> for AttemptSummary {
+    fn from(run: Option<GoalRun>) -> Self {
+        match run {
+            Some(GoalRun {
+                reached,
+                stop_reason,
+                stats,
+            }) => Self {
+                reached,
+                panic: false,
+                stop_reason: if reached {
+                    "goal_found".to_owned()
+                } else {
+                    format!("{stop_reason:?}")
+                },
+                iters: Some(stats.iterations.len()),
+                nodes: Some(stats.nodes),
+                classes: Some(stats.classes),
+                total_applied: Some(
+                    stats
+                        .iterations
+                        .iter()
+                        .flat_map(|i| i.applied.values())
+                        .sum(),
+                ),
+                eqsat_time: Some(stats.iterations.iter().map(|i| i.total_time).sum()),
+                final_live_heap: Some(stats.allocated),
+                peak_live_heap: Some(stats.peak_allocated),
+            },
+            None => Self {
+                reached: false,
+                panic: true,
+                stop_reason: "panic".to_owned(),
+                iters: None,
+                nodes: None,
+                classes: None,
+                total_applied: None,
+                eqsat_time: None,
+                final_live_heap: None,
+                peak_live_heap: None,
+            },
         }
     }
 }
