@@ -8,7 +8,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::{self, EqsatConfig, StopReason};
+use rise_distance::eqsat::{EqsatConfig, StopReason};
 use rise_distance::generator::{Samplable, SizeUniformSampler};
 use rise_distance::langs::{Lang, math, prop};
 
@@ -103,10 +103,8 @@ pub fn validity_check<L: Language + Display, N: Analysis<L> + Default>(
     config: &EqsatConfig,
     rules: &[Rewrite<L, N>],
 ) -> Option<Measurement> {
-    let runner = config.build_runner().with_expr(expr);
-
     let start = Instant::now();
-    let Some(finished) = eqsat::run_catching_panic(runner, rules) else {
+    let Some(finished) = config.run_from(expr, rules) else {
         eprintln!("panic caught in iter_check_hook for expr: {expr}");
         eprintln!("It is safe to ignore the output of egg here");
         return None;

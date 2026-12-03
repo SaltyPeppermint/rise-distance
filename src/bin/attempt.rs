@@ -25,7 +25,7 @@ use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
 use serde::Serialize;
 
 use rise_distance::cli::Measured;
-use rise_distance::eqsat::{self, AttemptError, EqsatConfig, RunStats};
+use rise_distance::eqsat::{AttemptError, EqsatConfig, RunStats};
 use rise_distance::langs::{Lang, math, prop};
 use rise_distance::origin::Guide;
 
@@ -88,7 +88,7 @@ where
     let result = if args.is_guide {
         let guides: Vec<Guide<L>> = serde_json::from_reader(BufReader::new(io::stdin().lock()))
             .unwrap_or_else(|e| panic!("Failed to parse start guides from stdin: {e}"));
-        eqsat::guided(&guides, &goal, rules, &args.eqsat, args.full_union)
+        args.eqsat.guided(&guides, goal, rules, args.full_union)
     } else {
         let start_str =
             io::read_to_string(io::stdin()).expect("Failed to read start term from stdin");
@@ -96,7 +96,7 @@ where
             .trim()
             .parse::<RecExpr<L>>()
             .unwrap_or_else(|e| panic!("Failed to parse start term '{start_str}': {e}"));
-        eqsat::unguided(&start_expr, &goal, rules, &args.eqsat)
+        args.eqsat.unguided(&start_expr, goal, rules)
     };
 
     serde_json::to_writer(

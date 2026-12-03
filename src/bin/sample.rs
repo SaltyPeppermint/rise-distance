@@ -13,7 +13,7 @@ use serde::Serialize;
 use time::OffsetDateTime;
 
 use rise_distance::cli::{Measured, Policy};
-use rise_distance::eqsat::{self, EqsatConfig};
+use rise_distance::eqsat::EqsatConfig;
 use rise_distance::langs::{Lang, math, prop};
 use rise_distance::origin::Guide;
 use rise_distance::sampling::{FrontierPackage, SamplePackage, WholePackage};
@@ -136,8 +136,10 @@ where
     // the replay ends at whichever limit trips first. `Whole` sampling never
     // queries `prev`, so skip allocating rolling frontier snapshots there.
     let track_prev = !matches!(args.sample_region, SampleRegion::Whole);
-    let result =
-        eqsat::run(&start, rules.iter(), &args.eqsat, track_prev).ok_or("Eqsat failed")?;
+    let result = &args
+        .eqsat
+        .run(&start, rules.iter(), track_prev)
+        .ok_or("Eqsat failed")?;
 
     eprintln!("DEBUG: PEAK RSS AFTER EQSAT: {}", utils::peak_rss_bytes());
     let stop_reason = format!("{:?}", result.stop_reason());
@@ -159,12 +161,12 @@ where
         SampleRegion::Whole => draw_from_package(
             args,
             args.n_samples,
-            WholePackage::build(&result, args.size_search_step, args.n_samples),
+            WholePackage::build(result, args.size_search_step, args.n_samples),
         )?,
         SampleRegion::Frontier => draw_from_package(
             args,
             args.n_samples,
-            FrontierPackage::build(&result, args.size_search_step, args.n_samples),
+            FrontierPackage::build(result, args.size_search_step, args.n_samples),
         )?,
         SampleRegion::Mixed => {
             if args.n_samples == 0 || !args.n_samples.is_multiple_of(2) {
@@ -177,12 +179,12 @@ where
             let whole = draw_from_package(
                 args,
                 half,
-                WholePackage::build(&result, args.size_search_step, half),
+                WholePackage::build(result, args.size_search_step, half),
             )?;
             let frontier = draw_from_package(
                 args,
                 half,
-                FrontierPackage::build(&result, args.size_search_step, half),
+                FrontierPackage::build(result, args.size_search_step, half),
             )?;
             whole
                 .into_iter()

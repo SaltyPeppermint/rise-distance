@@ -249,13 +249,7 @@ impl<'a, L: Language, N: Analysis<L>> FrontierPackage<'a, L, N> {
         min_extractable: usize,
     ) -> Result<(usize, Self), BigUint> {
         Self::build_with(result.curr(), result.root(), |eg, r| {
-            NovelTermCount::build(
-                eg,
-                || result.prev_index(),
-                r,
-                search_step,
-                min_extractable,
-            )
+            NovelTermCount::build(eg, || result.prev_index(), r, search_step, min_extractable)
         })
     }
 }
