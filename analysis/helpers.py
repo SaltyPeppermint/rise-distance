@@ -12,7 +12,7 @@ REPO_ROOT = Path(__file__).parent.parent
 BRUTE_COLUMN = "brute_peak_rss"
 
 GUIDED_PEAK_SCOPES = {
-    "guided attempt": "attempt_peak_rss",
+    "guided attempt": "decisive_attempt_peak_rss",
     "guided workflow": "guided_peak_rss",
 }
 
@@ -27,14 +27,14 @@ MEASURE_ORDER = ("first success", "whole search")
 OUTCOME_ORDER = ("both", "guided only", "unguided only", "neither")
 BRUTE_COST_OUTCOMES = ("guided failed", "guided proved")
 PAIR_OUTCOMES = ("eventually proved", "never proved")
-MENU_ORDER = ("whole", "frontier", "mixed")
-MENU_OUTCOME_ORDER = ("both", "whole only", "frontier only", "neither")
+REGION_ORDER = ("whole", "frontier", "mixed")
+REGION_OUTCOME_ORDER = ("both", "whole only", "frontier only", "neither")
 
 POLICY = "search_policy"
-STRATEGY = "strategy"
+REGION = "sample_region"
 SEED = "seed"
 # Grid cell of a run: seeds are pooled as replicates.
-GROUP = (POLICY, STRATEGY, "setting")
+GROUP = (POLICY, REGION, "setting")
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,19 @@ class Run:
     label: str
     config: dict
     search_policy: str
-    strategy: str
+    sample_region: str
     setting: str
     short: str
+
+
+@dataclass(frozen=True)
+class Meta:
+    policies: list[str]
+    regions: list[str]
+    settings: list[str]
+    shorts: list[str]
+    subtitle: list[str]
+    pooled: str | None
 
 
 def _run_dirs(base: Path, pattern: str) -> list[Path]:
@@ -65,7 +75,7 @@ def _problem_language(problems_dir: Path) -> str:
     return str(json.loads(args_path.read_text())["language"])
 
 
-def _settings(config: dict) -> dict[str, str]:
+def _settings(config: dict, language: str) -> dict[str, str]:
     """Display values of every setting a run can vary in (search_policy first, seed last)."""
     budget = {
         key: "∞" if config[key] is None else f"{config[key]:g}"
@@ -73,8 +83,8 @@ def _settings(config: dict) -> dict[str, str]:
     }
     return {
         POLICY: config["search_policy"],
-        STRATEGY: config["frontier"],
-        "language": config["language"],
+        REGION: config["sample_region"],
+        "language": language,
         "tree_width": f"tree_width={config['tree_width']}",
         "sampling": config["sample_policy"],
         "backoff": f"backoff={config['sampling_backoff']}",
@@ -98,7 +108,7 @@ def _matches(directory: Path, config: dict, where: Mapping[str, object]) -> bool
 
 
 def _resolve_runs(
-    patterns: Sequence[str], runs_dir: Path, problem_lang: str, where: Mapping[str, object]
+    patterns: Sequence[str], runs_dir: Path, language: str, where: Mapping[str, object]
 ) -> tuple[list[Run], list[str], list[str], list[str]]:
     """Resolve completed run folders under `runs_dir`, filtered by `where`."""
     directories = (
@@ -122,7 +132,6 @@ def _resolve_runs(
             incomplete_runs.append(str(directory))
             continue
         config = json.loads(config_path.read_text())
-        config.setdefault("language", problem_lang)
         if _matches(directory, config, where):
             complete.append((directory, config))
     if not complete:
@@ -132,19 +141,19 @@ def _resolve_runs(
         )
     complete.sort(key=lambda run: int(run[0].name.split("_")[0]))
 
-    all_settings = [_settings(config) for _, config in complete]
+    all_settings = [_settings(config, language) for _, config in complete]
     keys = list(all_settings[0])
     varying = [key for key in keys if len({s[key] for s in all_settings}) > 1]
     constant = [all_settings[0][key] for key in keys if key not in varying]
-    columns = [key for key in varying if key not in (POLICY, STRATEGY, SEED)]
+    columns = [key for key in varying if key not in (POLICY, REGION, SEED)]
     runs = []
     for (directory, config), settings in zip(complete, all_settings, strict=True):
         setting = " · ".join(settings[key] for key in columns) or "all runs"
         name = f"run_{directory.name.split('_')[0]}"
         short = f"{setting} · {settings[SEED]}" if SEED in varying else setting
-        label = f"{name} · {settings[POLICY]} · {settings[STRATEGY]}\n{short}"
+        label = f"{name} · {settings[POLICY]} · {settings[REGION]}\n{short}"
         runs.append(
-            Run(directory, label, config, settings[POLICY], settings[STRATEGY], setting, short)
+            Run(directory, label, config, settings[POLICY], settings[REGION], setting, short)
         )
     return runs, incomplete_runs, varying, constant
 
@@ -181,12 +190,12 @@ def _unguided_baseline(baseline_dir: Path, label: str) -> pl.DataFrame:
 
 
 def _load_run_table(runs: Sequence[Run], filename: str) -> pl.DataFrame:
-    """Concatenate a per-run parquet table tagged with `run`, `search_policy`, `strategy`, and `setting`."""
+    """Concatenate a per-run parquet table tagged with `run`, `search_policy`, `sample_region`, and `setting`."""
     return pl.concat(
         pl.read_parquet(run.directory / filename).with_columns(
             pl.lit(run.directory.name).alias("run"),
             pl.lit(run.search_policy).alias(POLICY),
-            pl.lit(run.strategy).alias(STRATEGY),
+            pl.lit(run.sample_region).alias(REGION),
             pl.lit(run.setting).alias("setting"),
         )
         for run in runs
@@ -198,16 +207,17 @@ def load_comparisons(
     experiment: str,
     language: str,
     where: Mapping[str, object] | None = None,
-) -> tuple[list[Run], list[str], pl.DataFrame, dict]:
+) -> tuple[list[Run], list[str], pl.DataFrame, Meta]:
     """Load and stack selected runs under `data/<experiment>/<language>/guided_search`
     with unguided and brute-force baselines."""
     lang_dir = REPO_ROOT / "data" / experiment / language
     problems_dir = lang_dir / "problems"
     baseline_dir = lang_dir / "baseline"
     problem_lang = _problem_language(problems_dir)
-    filters = {"language": language, **(where or {})}
+    if problem_lang != language:
+        raise ValueError(f"{problems_dir} holds {problem_lang!r} problems, expected {language!r}")
     runs, incomplete, varying, constant = _resolve_runs(
-        patterns, lang_dir / "guided_search", problem_lang, filters
+        patterns, lang_dir / "guided_search", language, where or {}
     )
     unguided = _unguided_baseline(baseline_dir, f"{experiment}/{language}")
     brute = _brute_baseline(problems_dir)
@@ -230,9 +240,9 @@ def load_comparisons(
             )
         frames.append(
             frame.with_columns(
-                pl.lit(run.label).alias("mode"),
+                pl.lit(run.label).alias("run_label"),
                 pl.lit(run.search_policy).alias(POLICY),
-                pl.lit(run.strategy).alias(STRATEGY),
+                pl.lit(run.sample_region).alias(REGION),
                 pl.lit(run.setting).alias("setting"),
                 pl.lit(run.config["seed"]).alias(SEED),
                 pl.lit(run.short).alias("short"),
@@ -251,21 +261,21 @@ def load_comparisons(
     )
     tested = _count_span(cell_counts["tested"])
     unique = _count_span(cell_counts["unique"])
-    meta = {
-        "policies": list(dict.fromkeys(run.search_policy for run in runs)),
-        "strategies": list(dict.fromkeys(run.strategy for run in runs)),
-        "settings": settings,
+    meta = Meta(
+        policies=list(dict.fromkeys(run.search_policy for run in runs)),
+        regions=list(dict.fromkeys(run.sample_region for run in runs)),
+        settings=settings,
         # Group each setting's seeds together.
-        "shorts": list(
+        shorts=list(
             dict.fromkeys(
                 run.short for run in sorted(runs, key=lambda run: settings.index(run.setting))
             )
         ),
-        "subtitle": [
+        subtitle=[
             s for s in (" · ".join(constant), f"{tested} goals tested ({unique} unique)") if s
         ],
-        "pooled": f"seeds {seeds} pooled" if SEED in varying else None,
-    }
+        pooled=f"seeds {seeds} pooled" if SEED in varying else None,
+    )
     return runs, incomplete, data, meta
 
 
@@ -276,19 +286,25 @@ def _count_span(series: pl.Series) -> str:
     return str(lo) if lo == hi else f"{lo}–{hi}"
 
 
-def outcome_counts(frame: pl.DataFrame) -> pl.DataFrame:
+def _paired_outcome(a: str, b: str, labels: Sequence[str]) -> pl.Expr:
+    """Classify two boolean columns into `(both, a only, b only, neither)`."""
+    both, a_only, b_only, neither = labels
+    return (
+        pl.when(pl.col(a) & pl.col(b))
+        .then(pl.lit(both))
+        .when(pl.col(a))
+        .then(pl.lit(a_only))
+        .when(pl.col(b))
+        .then(pl.lit(b_only))
+        .otherwise(pl.lit(neither))
+        .alias("outcome")
+    )
+
+
+def success_outcomes(frame: pl.DataFrame) -> pl.DataFrame:
     """Counts and shares for the four paired success outcomes."""
     return (
-        frame.with_columns(
-            pl.when(pl.col("guided_success") & pl.col("unguided_success"))
-            .then(pl.lit("both"))
-            .when(pl.col("guided_success"))
-            .then(pl.lit("guided only"))
-            .when(pl.col("unguided_success"))
-            .then(pl.lit("unguided only"))
-            .otherwise(pl.lit("neither"))
-            .alias("outcome")
-        )
+        frame.with_columns(_paired_outcome("guided_success", "unguided_success", OUTCOME_ORDER))
         .group_by(*GROUP, "outcome", maintain_order=True)
         .agg(pl.len().alias("count"))
         .with_columns((pl.col("count") / pl.col("count").sum().over(GROUP)).alias("share"))
@@ -440,21 +456,21 @@ def peak_memory(
     return guided_vs_brute(frame, scope), _brute_cost_by_outcome(frame, bins=bins)
 
 
-def pairwise_solved_diff(frame: pl.DataFrame) -> pl.DataFrame:
-    """Per ordered mode pair (excluding diagonal), solved-set differences and unions."""
-    wide = frame.select("pair", "mode", pl.col("guided_success").alias("solved")).pivot(
-        on="mode", index="pair", values="solved"
+def pairwise_solved(frame: pl.DataFrame) -> pl.DataFrame:
+    """Per ordered run pair (excluding diagonal), solved-set differences and unions."""
+    wide = frame.select("pair", "run_label", pl.col("guided_success").alias("solved")).pivot(
+        on="run_label", index="pair", values="solved"
     )
-    modes = frame["mode"].unique(maintain_order=True).to_list()
+    labels = frame["run_label"].unique(maintain_order=True).to_list()
     rows = []
-    for a in modes:
-        for b in modes:
+    for a in labels:
+        for b in labels:
             if a == b:
                 continue
             rows.append(
                 {
-                    "row_mode": a,
-                    "col_mode": b,
+                    "row_run_label": a,
+                    "col_run_label": b,
                     "n_shared": wide.height,
                     "only_row": int((wide[a] & ~wide[b]).sum()),
                     "only_col": int((~wide[a] & wide[b]).sum()),
@@ -462,7 +478,9 @@ def pairwise_solved_diff(frame: pl.DataFrame) -> pl.DataFrame:
                     "neither": int((~wide[a] & ~wide[b]).sum()),
                 }
             )
-    runs = frame.select("mode", POLICY, STRATEGY, "short").unique("mode", maintain_order=True)
+    runs = frame.select("run_label", POLICY, REGION, "short").unique(
+        "run_label", maintain_order=True
+    )
     return (
         pl.DataFrame(rows)
         .with_columns(
@@ -471,8 +489,8 @@ def pairwise_solved_diff(frame: pl.DataFrame) -> pl.DataFrame:
             (pl.col("only_row") / pl.col("n_shared")).alias("share_only_row"),
             ((pl.col("n_shared") - pl.col("neither")) / pl.col("n_shared")).alias("share_combined"),
         )
-        .join(runs.select(pl.all().name.prefix("row_")), on="row_mode", how="left")
-        .join(runs.select(pl.all().name.prefix("col_")), on="col_mode", how="left")
+        .join(runs.select(pl.all().name.prefix("row_")), on="row_run_label", how="left")
+        .join(runs.select(pl.all().name.prefix("col_")), on="col_run_label", how="left")
     )
 
 
@@ -609,27 +627,18 @@ def egraph_density(
         .sort(*GROUP, "bin")
     )
 
-    menus = set(binned[STRATEGY].unique().to_list())
-    paired_menus = ("whole", "frontier")
-    if not set(paired_menus).issubset(menus):
+    regions = set(binned[REGION].unique().to_list())
+    paired_regions = ("whole", "frontier")
+    if not set(paired_regions).issubset(regions):
         return rates, pl.DataFrame()
 
     wide = binned.pivot(
-        on=STRATEGY,
+        on=REGION,
         index=[POLICY, "setting", SEED, "pair", "bin", "density_bin"],
         values="guided_success",
-    ).drop_nulls(subset=list(paired_menus))
+    ).drop_nulls(subset=list(paired_regions))
     paired = (
-        wide.with_columns(
-            pl.when(pl.col("whole") & pl.col("frontier"))
-            .then(pl.lit("both"))
-            .when(pl.col("whole"))
-            .then(pl.lit("whole only"))
-            .when(pl.col("frontier"))
-            .then(pl.lit("frontier only"))
-            .otherwise(pl.lit("neither"))
-            .alias("outcome")
-        )
+        wide.with_columns(_paired_outcome("whole", "frontier", REGION_OUTCOME_ORDER))
         .group_by(POLICY, "setting", "bin", "density_bin", "outcome", maintain_order=True)
         .agg(pl.len().alias("count"))
         .with_columns(pl.col("count").sum().over(POLICY, "setting", "bin").alias("bucket_n"))

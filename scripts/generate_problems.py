@@ -201,7 +201,7 @@ async def run_samples(
             n_samples=args.goals,
             seed=args.seed,
             policy=args.policy,
-            frontier="frontier",
+            sample_region="frontier",
         ),
         *flags,
     ]

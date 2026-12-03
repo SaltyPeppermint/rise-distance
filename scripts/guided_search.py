@@ -76,7 +76,7 @@ class BackoffPolicy(StrEnum):
     LINEAR = "linear"
 
 
-class FrontierPolicy(StrEnum):
+class SampleRegion(StrEnum):
     """Which part of the guide e-graph `sample` draws from."""
 
     WHOLE = "whole"
@@ -150,8 +150,8 @@ class SearchArgs(ReplayArgs):
         default=SamplePolicy.Count, description="pool sampling policy."
     )
 
-    frontier: FrontierPolicy = Field(
-        default=FrontierPolicy.WHOLE,
+    sample_region: SampleRegion = Field(
+        default=SampleRegion.WHOLE,
         description=(
             "Which part of the guide e-graph to sample: `whole`, `frontier`, "
             "or `mixed` (50/50 whole then frontier, interleaved)."
@@ -169,12 +169,10 @@ class SearchArgs(ReplayArgs):
         if self.max_pair_time is None and self.max_attempts is None:
             raise ValueError("give at least one of max_pair_time and max_attempts")
         if (
-            self.frontier is FrontierPolicy.MIXED
+            self.sample_region is SampleRegion.MIXED
             and (self.tree_width * self.guides_per_attempt) % 2 != 0
         ):
-            raise ValueError(
-                "mixed frontier sampling requires an even tree_width * guides_per_attempt"
-            )
+            raise ValueError("mixed sample_region requires an even tree_width * guides_per_attempt")
         return self
 
     @property
@@ -188,7 +186,7 @@ class SearchArgs(ReplayArgs):
             language=language,
             seed=self.seed,
             policy=self.sample_policy,
-            frontier=self.frontier,
+            sample_region=self.sample_region,
         )
 
 
@@ -407,7 +405,7 @@ async def draw_expansion(
         "iters": record["iters"],
         "nodes": record["nodes"],
         "classes": record["classes"],
-        "total_time": record["time"],
+        "eqsat_time": record["time"],
         "final_live_heap": record["final_live_heap"],
         "peak_live_heap": record["peak_live_heap"],
         "stop_reason": record["stop_reason"],
@@ -667,7 +665,6 @@ async def search_pair(
             {
                 "start": pair.start,
                 "goal": pair.goal,
-                "sample_policy": args.sample_policy,
                 # Count starts at 1
                 "attempt": len(trace.attempts) + 1,
                 "node_ids": [node.node_id for node in batch],
@@ -699,12 +696,12 @@ async def search_pair(
 # ---------
 
 
-def summarize_pair(args: SearchArgs, trace: PairTrace) -> dict[str, object]:
+def summarize_pair(trace: PairTrace) -> dict[str, object]:
     """Collapse one search into a single guided-workflow row."""
     attempts = trace.attempts
     successes = [attempt for attempt in attempts if attempt["reached"]]
 
-    # `attempt_peak_rss` is the one that reached the goal, or the last one tried if none did.
+    # `decisive_attempt_peak_rss` is the one that reached the goal, or the last one tried if none did.
     # `attempt_peak_rss_max` is the max across every attempt run, which is the pair cost end to end.
     decisive = successes[0] if successes else (attempts[-1] if attempts else None)
     attempt_peak = decisive["peak_rss"] if decisive else None
@@ -733,13 +730,6 @@ def summarize_pair(args: SearchArgs, trace: PairTrace) -> dict[str, object]:
     return {
         "start": trace.pair.start,
         "goal": trace.pair.goal,
-        "sample_policy": args.sample_policy,
-        "search_policy": args.search_policy,
-        "tree_width": args.tree_width,
-        "guides_per_attempt": args.guides_per_attempt,
-        "max_attempts": args.max_attempts,
-        "max_pair_time": args.max_pair_time,
-        "max_attempt_time": args.max_attempt_time,
         "guided_success": bool(successes),
         "search_stop_reason": trace.stop_reason,
         "success_attempt": successes[0]["attempt"] if successes else None,
@@ -763,8 +753,7 @@ def summarize_pair(args: SearchArgs, trace: PairTrace) -> dict[str, object]:
         ),
         "guided_panic": any(attempt["panic"] for attempt in attempts),
         "setup_status": setup_status,
-        "root_status": trace.root_status,
-        "attempt_peak_rss": attempt_peak,
+        "decisive_attempt_peak_rss": attempt_peak,
         "attempt_peak_rss_max": attempt_peak_max,
         "sample_peak_rss": sample_peak,
         "guided_peak_rss": max(rss_peaks, default=None),
@@ -807,7 +796,7 @@ def report_results(
     expansions = pl.DataFrame(expansion_rows, schema=EXPANSION_SCHEMA)
     expansions.write_parquet(out / "expansions.parquet")
 
-    pairs = pl.DataFrame([summarize_pair(args, trace) for trace in traces], schema=PAIR_SCHEMA)
+    pairs = pl.DataFrame([summarize_pair(trace) for trace in traces], schema=PAIR_SCHEMA)
     pairs.write_parquet(out / "pairs.parquet")
 
     write_sample_pools(pools, out)

@@ -120,7 +120,7 @@ struct AttemptSummary {
     classes: Option<usize>,
     total_applied: Option<usize>,
     /// Sum of the iterations' `total_time`, in seconds.
-    total_time: Option<f64>,
+    eqsat_time: Option<f64>,
     /// Final process live heap.
     final_live_heap: Option<u64>,
     /// Peak process live heap.
@@ -136,7 +136,7 @@ impl AttemptSummary {
         nodes: None,
         classes: None,
         total_applied: None,
-        total_time: None,
+        eqsat_time: None,
         final_live_heap: None,
         peak_live_heap: None,
     };
@@ -156,7 +156,7 @@ impl AttemptSummary {
                     .flat_map(|i| i.applied.values())
                     .sum(),
             ),
-            total_time: Some(stats.iterations.iter().map(|i| i.total_time).sum()),
+            eqsat_time: Some(stats.iterations.iter().map(|i| i.total_time).sum()),
             final_live_heap: Some(stats.allocated),
             peak_live_heap: Some(stats.peak_allocated),
         }

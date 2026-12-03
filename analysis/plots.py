@@ -10,10 +10,11 @@ import polars as pl
 from helpers import (
     BRUTE_COST_OUTCOMES,
     MEASURE_ORDER,
-    MENU_ORDER,
-    MENU_OUTCOME_ORDER,
     OUTCOME_ORDER,
     PAIR_OUTCOMES,
+    REGION_ORDER,
+    REGION_OUTCOME_ORDER,
+    Meta,
     pow2_bucket_label,
 )
 
@@ -37,17 +38,17 @@ GUIDED_COLOR = PALETTE[0]
 UNGUIDED_COLOR = PALETTE[1]
 
 OUTCOME_COLORS = (PALETTE[2], GUIDED_COLOR, UNGUIDED_COLOR, NEUTRAL_COLOR)
-MENU_COLORS = (PALETTE[0], PALETTE[1], PALETTE[2])
-MENU_OUTCOME_COLORS = (PALETTE[2], PALETTE[0], PALETTE[1], NEUTRAL_COLOR)
+REGION_COLORS = (PALETTE[0], PALETTE[1], PALETTE[2])
+REGION_OUTCOME_COLORS = (PALETTE[2], PALETTE[0], PALETTE[1], NEUTRAL_COLOR)
 BRUTE_COST_COLORS = (FAILURE_COLOR, SUCCESS_COLOR)
 MEASURE_COLORS = (SUCCESS_COLOR, NEUTRAL_COLOR)
 PAIR_OUTCOME_COLORS = (NEUTRAL_COLOR, FAILURE_COLOR)
 
-# Size of one small multiple in the strategy × setting grid.
+# Size of one small multiple in the sample_region × setting grid.
 CELL_WIDTH = 150
 CELL_HEIGHT = 90
 
-GRID_TOOLTIP = ("search_policy:N", "strategy:N", "setting:N")
+GRID_TOOLTIP = ("search_policy:N", "sample_region:N", "setting:N")
 
 THEME: alt.theme.ThemeConfig = {
     "config": {
@@ -69,16 +70,16 @@ THEME: alt.theme.ThemeConfig = {
 }
 
 
-def _title(text: str, meta: dict, pooled: bool = True) -> alt.TitleParams:
-    subtitle = list(meta.get("subtitle", []))
-    if pooled and meta.get("pooled") and subtitle:
-        subtitle[-1] += f" · {meta['pooled']}"
+def _title(text: str, meta: Meta, pooled: bool = True) -> alt.TitleParams:
+    subtitle = list(meta.subtitle)
+    if pooled and meta.pooled and subtitle:
+        subtitle[-1] += f" · {meta.pooled}"
     return alt.TitleParams(text, subtitle=subtitle)
 
 
-def _pairs(meta: dict) -> str:
+def _pairs(meta: Meta) -> str:
     """Unit for pair counts (`pairs × seeds` when seeds are pooled)."""
-    return "pairs × seeds" if meta.get("pooled") else "pairs"
+    return "pairs × seeds" if meta.pooled else "pairs"
 
 
 def _ordered_color(field: str, order: Sequence[str], colors: Sequence[str]) -> alt.Color:
@@ -112,22 +113,22 @@ def _left_row(field: str, sort: Sequence[str], labels: bool = True) -> alt.Row:
     return alt.Row(field, sort=list(sort), header=header)
 
 
-def _strategy_row(meta: dict, labels: bool = True) -> alt.Row:
-    return _left_row("strategy:N", meta["strategies"], labels=labels)
+def _region_row(meta: Meta, labels: bool = True) -> alt.Row:
+    return _left_row("sample_region:N", meta.regions, labels=labels)
 
 
 def _grid(
-    meta: dict,
+    meta: Meta,
     row_labels: bool = True,
     col_labels: bool = True,
     *,
     by_policy: bool = False,
 ) -> dict:
-    """Row and column channels for a strategy × setting (or policy × setting) grid."""
+    """Row and column channels for a sample_region × setting (or policy × setting) grid."""
     row = (
-        _left_row("search_policy:N", meta["policies"], labels=row_labels)
+        _left_row("search_policy:N", meta.policies, labels=row_labels)
         if by_policy
-        else _strategy_row(meta, labels=row_labels)
+        else _region_row(meta, labels=row_labels)
     )
     col_header = (
         alt.Header(labelExpr="split(datum.label, ' · ')")
@@ -137,19 +138,19 @@ def _grid(
     return {
         "row": row,
         # Split setting parts across lines so labels fit their cell width.
-        "column": alt.Column("setting:N", sort=meta["settings"], header=col_header),
+        "column": alt.Column("setting:N", sort=meta.settings, header=col_header),
     }
 
 
 def _by_policy[T: (alt.Chart, alt.HConcatChart)](
-    meta: dict,
+    meta: Meta,
     title: str,
     build: Callable[[str, bool, bool], T],
     *,
     spacing: int = 16,
 ) -> T | alt.VConcatChart | alt.FacetChart:
     """Stack one titled section per search policy when multiple policies are present."""
-    policies = meta["policies"]
+    policies = meta.policies
     if len(policies) == 1:
         chart: T | alt.VConcatChart = build(policies[0], True, True)
     else:
@@ -192,7 +193,7 @@ def _pow2_x(counts: pl.DataFrame, title: str | None) -> alt.X:
 
 
 def success_outcomes(
-    outcomes: pl.DataFrame, meta: dict
+    outcomes: pl.DataFrame, meta: Meta
 ) -> alt.Chart | alt.VConcatChart | alt.FacetChart:
     """Distribution of paired success outcomes."""
 
@@ -210,10 +211,10 @@ def success_outcomes(
                     scale=alt.Scale(domain=[0, 1]),
                     axis=alt.Axis(format="%"),
                 ),
-                y=alt.Y("setting:N", sort=meta["settings"]),
+                y=alt.Y("setting:N", sort=meta.settings),
                 color=_ordered_color("outcome:N", OUTCOME_ORDER, OUTCOME_COLORS),
                 order=alt.Order("outcome_rank:Q", sort="ascending"),
-                row=_strategy_row(meta),
+                row=_region_row(meta),
                 tooltip=[
                     *GRID_TOOLTIP,
                     "outcome:N",
@@ -228,7 +229,7 @@ def success_outcomes(
 
 
 def search_outcomes(
-    outcomes: pl.DataFrame, meta: dict
+    outcomes: pl.DataFrame, meta: Meta
 ) -> alt.Chart | alt.VConcatChart | alt.FacetChart:
     """How every pair's search ended."""
     x_max = _max_val(outcomes, "count")
@@ -265,7 +266,7 @@ def search_outcomes(
 
 
 def attempt_failures(
-    failures: pl.DataFrame, meta: dict
+    failures: pl.DataFrame, meta: Meta
 ) -> alt.Chart | alt.VConcatChart | alt.FacetChart:
     """Failed attempts by stop reason, split by whether their pair was eventually proved."""
     x_max = _max_val(failures, "count")
@@ -302,7 +303,7 @@ def attempt_failures(
 
 
 def peak_memory(
-    memory: tuple[pl.DataFrame, pl.DataFrame], meta: dict
+    memory: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
 ) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
     """Guided-vs-brute peak RSS scatter next to brute-force cost buckets by guided outcome."""
     comparison, binned = memory
@@ -338,7 +339,7 @@ def peak_memory(
             ),
             tooltip=[
                 *GRID_TOOLTIP,
-                "mode:N",
+                alt.Tooltip("run_label:N", title="run"),
                 "start:N",
                 "goal:N",
                 alt.Tooltip("guided_peak_mib:Q", format=".1f"),
@@ -390,7 +391,7 @@ def peak_memory(
 
 def _pairwise_matrix(
     diff: pl.DataFrame,
-    meta: dict,
+    meta: Meta,
     *,
     field: str,
     scheme: Literal["blues", "reds"],
@@ -398,10 +399,10 @@ def _pairwise_matrix(
     title: str,
     lower_triangle: bool = False,
 ) -> alt.ConcatChart:
-    """Policy × strategy heatmap over `pairwise_solved_diff`."""
-    policies, strategies, order = meta["policies"], meta["strategies"], meta["shorts"]
+    """Policy × sample_region heatmap over `pairwise_solved`."""
+    policies, regions, order = meta.policies, meta.regions, meta.shorts
     policy_rank = {p: i for i, p in enumerate(policies)}
-    strat_rank = {s: i for i, s in enumerate(strategies)}
+    region_rank = {r: i for i, r in enumerate(regions)}
     short_rank = {short: i for i, short in enumerate(order)}
     peak = _max_val(diff, field)
     cutoff = peak / 2
@@ -409,7 +410,7 @@ def _pairwise_matrix(
     cell_step = 26
     inner_gap = 6
     outer_gap = 14
-    group_span = len(strategies) * len(order) * cell_step + (len(strategies) - 1) * inner_gap
+    group_span = len(regions) * len(order) * cell_step + (len(regions) - 1) * inner_gap
 
     def matrix_axis(
         title: str,
@@ -433,8 +434,8 @@ def _pairwise_matrix(
         )
 
     tooltip = [
-        alt.Tooltip("row_mode:N", title="row"),
-        alt.Tooltip("col_mode:N", title="column"),
+        alt.Tooltip("row_run_label:N", title="row"),
+        alt.Tooltip("col_run_label:N", title="column"),
         alt.Tooltip("only_row:Q", title="row only"),
         alt.Tooltip("only_col:Q", title="column only"),
         alt.Tooltip("both:Q", title="shared"),
@@ -453,24 +454,24 @@ def _pairwise_matrix(
 
     def block(
         row_policy: str,
-        row_strat: str,
+        row_region: str,
         col_policy: str,
-        col_strat: str,
+        col_region: str,
         *,
         first_col: bool,
         last_row: bool,
     ) -> alt.LayerChart | alt.FacetChart:
-        y_axis = matrix_axis(title=row_strat, y_title=True) if first_col else None
-        x_axis = matrix_axis(title=col_strat, label_angle=-90) if last_row else None
+        y_axis = matrix_axis(title=row_region, y_title=True) if first_col else None
+        x_axis = matrix_axis(title=col_region, label_angle=-90) if last_row else None
         subset = diff.filter(
             (pl.col("row_search_policy") == row_policy)
-            & (pl.col("row_strategy") == row_strat)
+            & (pl.col("row_sample_region") == row_region)
             & (pl.col("col_search_policy") == col_policy)
-            & (pl.col("col_strategy") == col_strat)
+            & (pl.col("col_sample_region") == col_region)
         )
         if lower_triangle:
-            row_key = (policy_rank[row_policy], strat_rank[row_strat])
-            col_key = (policy_rank[col_policy], strat_rank[col_strat])
+            row_key = (policy_rank[row_policy], region_rank[row_region])
+            col_key = (policy_rank[col_policy], region_rank[col_region])
             if row_key < col_key:
                 subset = subset.clear()
             elif row_key == col_key:
@@ -502,16 +503,16 @@ def _pairwise_matrix(
         sub_blocks = (
             block(
                 row_policy,
-                rs,
+                rr,
                 col_policy,
-                cs,
+                cr,
                 first_col=first_col_group and ci == 0,
-                last_row=last_row_group and ri == len(strategies) - 1,
+                last_row=last_row_group and ri == len(regions) - 1,
             )
-            for ri, rs in enumerate(strategies)
-            for ci, cs in enumerate(strategies)
+            for ri, rr in enumerate(regions)
+            for ci, cr in enumerate(regions)
         )
-        return alt.concat(*sub_blocks, columns=len(strategies), spacing=inner_gap)
+        return alt.concat(*sub_blocks, columns=len(regions), spacing=inner_gap)
 
     if len(policies) == 1:
         p = policies[0]
@@ -567,8 +568,8 @@ def _pairwise_matrix(
     )
 
 
-def pairwise_solved(diff: pl.DataFrame, meta: dict) -> alt.HConcatChart:
-    """Pairwise solved differences next to combined solved shares, in policy × strategy blocks."""
+def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
+    """Pairwise solved differences next to combined solved shares, in policy × region blocks."""
     return alt.hconcat(
         _pairwise_matrix(
             diff,
@@ -597,7 +598,7 @@ def _measure_panel(
     full: pl.DataFrame,
     axis_title: str,
     title: str,
-    meta: dict,
+    meta: Meta,
     *,
     first_col: bool,
     first_row: bool,
@@ -631,7 +632,7 @@ def _measure_panel(
 
 
 def search_effort(
-    effort: dict[str, pl.DataFrame], meta: dict
+    effort: dict[str, pl.DataFrame], meta: Meta
 ) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
     """Attempts, search-tree depth, and wall time side by side."""
     panels = (
@@ -662,7 +663,7 @@ def search_effort(
 
 
 def sampling_overhead(
-    overhead: tuple[pl.DataFrame, pl.DataFrame], meta: dict
+    overhead: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
 ) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
     """`sample` retry counts next to the share of wall time lost to RSS-killed tries."""
     tries, killed = overhead
@@ -701,8 +702,8 @@ def sampling_overhead(
                     scale=alt.Scale(domain=[0, killed_max]),
                     axis=alt.Axis(format="%"),
                 ),
-                y=alt.Y("setting:N", sort=meta["settings"]),
-                row=_strategy_row(meta, labels=False),
+                y=alt.Y("setting:N", sort=meta.settings),
+                row=_region_row(meta, labels=False),
                 tooltip=[
                     *GRID_TOOLTIP,
                     alt.Tooltip("killed_share:Q", format=".1%", title="killed share"),
@@ -722,7 +723,7 @@ def sampling_overhead(
 
 
 def egraph_density(
-    density: tuple[pl.DataFrame, pl.DataFrame], meta: dict
+    density: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
 ) -> alt.HConcatChart | alt.Chart:
     """Guided success rate and paired `whole`-vs-`frontier` outcomes by root e-graph density."""
     rates, paired = density
@@ -748,12 +749,12 @@ def egraph_density(
                 scale=alt.Scale(domain=[0, 1]),
                 axis=alt.Axis(format="%"),
             ),
-            color=_ordered_color("strategy:N", MENU_ORDER, MENU_COLORS),
+            color=_ordered_color("sample_region:N", REGION_ORDER, REGION_COLORS),
             **_grid(meta, by_policy=True),
             tooltip=[
                 alt.Tooltip("search_policy:N", title="search"),
                 "setting:N",
-                alt.Tooltip("strategy:N", title="sampling"),
+                alt.Tooltip("sample_region:N", title="sample region"),
                 alt.Tooltip("density_bin:O", title="nodes / classes"),
                 alt.Tooltip("rate:Q", format=".1%", title="success rate"),
                 "solved:Q",
@@ -774,12 +775,12 @@ def egraph_density(
     paired_panel = (
         alt.Chart(paired, mark="bar")
         .transform_calculate(
-            outcome_rank=f"indexof({json.dumps(MENU_OUTCOME_ORDER)}, datum.outcome)"
+            outcome_rank=f"indexof({json.dumps(REGION_OUTCOME_ORDER)}, datum.outcome)"
         )
         .encode(
             x=density_x,
             y=alt.Y("share:Q", title="share of planned pairs", axis=alt.Axis(format="%")),
-            color=_ordered_color("outcome:N", MENU_OUTCOME_ORDER, MENU_OUTCOME_COLORS),
+            color=_ordered_color("outcome:N", REGION_OUTCOME_ORDER, REGION_OUTCOME_COLORS),
             order=alt.Order("outcome_rank:Q", sort="ascending"),
             **_grid(meta, row_labels=False, by_policy=True),
             tooltip=[

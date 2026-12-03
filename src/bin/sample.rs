@@ -62,13 +62,13 @@ struct Args {
     policy: Policy,
 
     /// Which part of the e-graph to sample from (`whole`, `frontier`, or `mixed`).
-    #[arg(long, value_enum, default_value_t = FrontierPolicy::Whole)]
-    frontier: FrontierPolicy,
+    #[arg(long, value_enum, default_value_t = SampleRegion::Whole)]
+    sample_region: SampleRegion,
 }
 
 /// Which part of the guide e-graph `sample` draws from.
 #[derive(Copy, Clone, Debug, Default, ValueEnum)]
-enum FrontierPolicy {
+enum SampleRegion {
     #[default]
     Whole,
     Frontier,
@@ -152,18 +152,18 @@ where
          {final_live_heap} live-heap bytes"
     );
 
-    let samples = match args.frontier {
-        FrontierPolicy::Whole => draw_from_package(
+    let samples = match args.sample_region {
+        SampleRegion::Whole => draw_from_package(
             args,
             args.n_samples,
             WholePackage::build(&result, args.size_search_step, args.n_samples),
         )?,
-        FrontierPolicy::Frontier => draw_from_package(
+        SampleRegion::Frontier => draw_from_package(
             args,
             args.n_samples,
             FrontierPackage::build(&result, args.size_search_step, args.n_samples),
         )?,
-        FrontierPolicy::Mixed => {
+        SampleRegion::Mixed => {
             if args.n_samples == 0 || !args.n_samples.is_multiple_of(2) {
                 return Err(format!(
                     "mixed sampling requires a non-zero even n_samples, got {}",
@@ -234,8 +234,8 @@ struct Samples<L> {
     nodes: usize,
     classes: usize,
     iters: usize,
-    /// Total wall-clock time (seconds) of the guide-phase replay, so the driver
-    /// can add the guide overhead to each leg's `total_time`.
+    /// Eqsat time (seconds) of the guide-phase replay, so the driver
+    /// can compare it against subprocess `wall_time`.
     time: f64,
     /// Guide-phase replay's absolute live allocation (bytes): jemalloc
     /// `stats.allocated` for the whole process, the same coordinate system the

@@ -45,7 +45,7 @@ BASE_FLAGS: dict[str, Any] = {
     **BASELINE_FLAGS,
     "sampling_retries": 50,
     "seed": 123,
-    # "frontier": "frontier",
+    # "sample_region": "frontier",
     # "sample_policy": "count",
     "tree_width": 30,
     "full_union": False,
@@ -70,7 +70,7 @@ GRID: dict[str, tuple[Any, ...]] = {
     "search_policy": ("dfs", "bfs"),
     # "full_union": (True, False),
     # "guides_per_attempt": (1,2,5),
-    "frontier": ("frontier", "whole", "mixed"),
+    "sample_region": ("frontier", "whole", "mixed"),
 }
 
 
