@@ -1,6 +1,120 @@
 repos:
-  - repo: https://github.com/kynan/nbstripout
-    rev: 0.9.1
+  - repo: local
     hooks:
+      # General hygiene
+      - id: check-added-large-files
+        name: check for added large files
+        entry: uv run --no-sync check-added-large-files
+        language: system
+
+      - id: check-merge-conflict
+        name: check for merge conflicts
+        entry: uv run --no-sync check-merge-conflict
+        language: system
+        types: [text]
+
+      - id: check-toml
+        name: check toml
+        entry: uv run --no-sync check-toml
+        language: system
+        types: [toml]
+
+      - id: check-yaml
+        name: check yaml
+        entry: uv run --no-sync check-yaml
+        language: system
+        types: [yaml]
+
+      - id: end-of-file-fixer
+        name: fix end of files
+        entry: uv run --no-sync end-of-file-fixer
+        language: system
+        types: [text]
+
+      - id: trailing-whitespace
+        name: trim trailing whitespace
+        entry: uv run --no-sync trailing-whitespace-fixer
+        language: system
+        types: [text]
+
+      # Python & Notebooks
       - id: nbstripout
-        args: [--keep-id]
+        name: nbstripout
+        entry: uv run --no-sync nbstripout --keep-id
+        language: system
+        types: [jupyter]
+
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --no-sync ruff check
+        language: system
+        types_or: [python, pyi, jupyter]
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --no-sync ruff format
+        language: system
+        types_or: [python, pyi, jupyter]
+
+      - id: ty-check
+        name: ty check
+        entry: uv run --no-sync ty check
+        language: system
+        types_or: [python, pyi, jupyter]
+        pass_filenames: false
+
+      - id: uv-lock-check
+        name: uv lock check
+        entry: uv lock --check
+        language: system
+        files: ^pyproject\.toml$
+        pass_filenames: false
+
+      # Rust
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      # Typst
+      - id: typstyle
+        name: typstyle
+        entry: typstyle -i
+        language: system
+        files: \.typ$
+
+      - id: typst-compile
+        name: typst compile
+        entry: typst compile typst/main.typ /tmp/rise-distance-slides.pdf
+        language: system
+        files: \.typ$
+        pass_filenames: false
+
+      # Nix
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt
+        language: system
+        types: [nix]
+
+      - id: deadnix
+        name: deadnix
+        entry: deadnix --fail
+        language: system
+        types: [nix]
+
+      - id: statix
+        name: statix
+        entry: statix check
+        language: system
+        types: [nix]
+        pass_filenames: false

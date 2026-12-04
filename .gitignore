@@ -15,6 +15,9 @@ profile.json.gz
 result
 result-*
 
+# Typst / generated PDFs
+*.pdf
+
 **/plots/*
 
 #### PYTHON STUFF

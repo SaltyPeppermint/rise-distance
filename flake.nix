@@ -12,10 +12,10 @@
 
   outputs =
     {
-      self,
       nixpkgs,
       flake-utils,
       fenix,
+      ...
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -73,9 +73,13 @@
             cargo-udeps
             cargo-sweep
             samply
+            typst
+            typstyle
             nil
             nixd
             nixfmt
+            deadnix
+            statix
           ]);
 
           buildInputs = with pkgs; [
@@ -89,6 +93,15 @@
               cbc
               openssl
               stdenv.cc.cc.lib
+            ]
+          );
+
+          TYPST_FONT_PATHS = pkgs.lib.makeSearchPath "share/fonts" (
+            with pkgs;
+            [
+              fira
+              fira-mono
+              fira-math
             ]
           );
         };
