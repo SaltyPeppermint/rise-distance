@@ -394,6 +394,9 @@ async def draw_expansion(
     if measured is None:
         return Expansion((), "out_of_memory", dict(EMPTY_SAMPLE_META), wall_time, tries)
 
+    if debug_lines := [line for line in measured.stderr.splitlines() if line.startswith("DEBUG:")]:
+        log(f"DEBUG[{s_expr}]:\n" + "\n".join(debug_lines))
+
     # Empty payload: construction failed.
     if not measured.payload:
         meta = {**EMPTY_SAMPLE_META, "peak_rss": measured.peak_rss}

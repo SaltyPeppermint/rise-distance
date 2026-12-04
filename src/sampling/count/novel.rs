@@ -177,6 +177,13 @@ fn classify_reachable<L: Language, N: Analysis<L>>(
     (reachable, unchanged)
 }
 
+/// Counters for diagnostic logging of unchanged collapse and lazy materialization.
+struct NovelStats {
+    reachable_classes: usize,
+    grouped_classes: usize,
+    grouped_raw: usize,
+}
+
 struct NovelScan<'a, L: Language, N: Analysis<L>> {
     curr: &'a EGraph<L, N>,
     prev: &'a PrevSnapshot,
@@ -188,6 +195,7 @@ struct NovelScan<'a, L: Language, N: Analysis<L>> {
     prev_nodes: HashMap<PrevId, Vec<PrevNode>>,
     whole: WholeScan<'a, L, N>,
     joint: LayerTable<PrevId, (PrevId, usize)>,
+    stats: NovelStats,
 }
 
 impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
@@ -320,13 +328,28 @@ impl<L: Language, N: Analysis<L>> IncrementalScan for NovelScan<'_, L, N> {
     }
 
     fn finish(mut self) -> Self::Output {
-        drop(self.prev_raw_by_class);
         drop(self.class_pcs);
         let whole = self.whole.into_data();
         let joint = self.joint.into_data();
-
         self.prev_nodes.retain(|pc, _| joint.contains_key(pc));
         self.prev_nodes.shrink_to_fit();
+
+        eprintln!(
+            "DEBUG: FRONTIER unchanged={}/{} active ({}/{} reachable), lazy_skipped={}/{} classes ({}/{} raw), live_prev_nodes={}",
+            self.unchanged
+                .keys()
+                .filter(|&c| whole.contains_key(c))
+                .count(),
+            whole.len(),
+            self.unchanged.len(),
+            self.stats.reachable_classes,
+            self.prev_raw_by_class.len(),
+            self.stats.grouped_classes,
+            self.prev_raw_by_class.values().map(Vec::len).sum::<usize>(),
+            self.stats.grouped_raw,
+            self.prev_nodes.values().map(Vec::len).sum::<usize>(),
+        );
+        drop(self.prev_raw_by_class);
 
         NovelTermCount::assemble(self.curr, whole, joint, self.unchanged, self.prev_nodes)
     }
@@ -354,10 +377,20 @@ impl NovelTermCount {
         let root = curr.find(root);
         let (reachable, unchanged) = classify_reachable(curr, prev, root);
         if unchanged.contains_key(&root) {
+            eprintln!(
+                "DEBUG: FRONTIER root unchanged ({}/{} reachable), early exit",
+                unchanged.len(),
+                reachable.len(),
+            );
             return Err(BigUint::ZERO);
         }
 
         let prev_raw_by_class = group_prev_raw(curr, prev.raw_node_count(), &reachable, &unchanged);
+        let stats = NovelStats {
+            reachable_classes: reachable.len(),
+            grouped_classes: prev_raw_by_class.len(),
+            grouped_raw: prev_raw_by_class.values().map(Vec::len).sum(),
+        };
         drop(reachable);
 
         let scan = NovelScan {
@@ -369,6 +402,7 @@ impl NovelTermCount {
             prev_nodes: HashMap::default(),
             whole: WholeScan::new(curr),
             joint: LayerTable::new(),
+            stats,
         };
         search::search_min_size(curr, root, min_extractable, scan)
     }

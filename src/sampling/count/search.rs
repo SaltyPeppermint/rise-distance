@@ -155,6 +155,16 @@ where
         if let Some(count) = root_count {
             term_count += count;
             if term_count >= threshold {
+                eprintln!(
+                    "DEBUG: SEARCH root_min={root_min} limit={limit} active={}/{} discovered ({} total), dijkstra_avoided={}",
+                    finalized.len(),
+                    best_ctx.len(),
+                    egraph.number_of_classes(),
+                    best_ctx
+                        .iter()
+                        .filter(|&(c, &ctx)| !finalized.contains(c) && ctx < limit)
+                        .count(),
+                );
                 drop(heap);
                 drop(best_ctx);
                 drop(finalized);

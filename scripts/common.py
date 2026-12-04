@@ -225,6 +225,7 @@ class Measured:
     peak_rss: int
     # Kernel-accounted cgroup CPU time (`cpu.stat` `usage_usec`), in seconds.
     wall_time: float
+    stderr: str = ""
 
 
 def check_arg_sizes(cmd: list[str], what: str) -> None:
@@ -346,7 +347,7 @@ async def run_json_subprocess(
             f"{what} returned non-JSON stdout: {e}\n"
             f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
         ) from e
-    return Measured(envelope["payload"], int(envelope["peak_rss"]), wall_time)
+    return Measured(envelope["payload"], int(envelope["peak_rss"]), wall_time, stderr)
 
 
 @dataclass(frozen=True)
