@@ -343,12 +343,10 @@ where
         Vec::new()
     };
 
-    let mut i = 0;
-    let out_node = node.clone().map_children(|_| {
-        let child = child_ids[i];
-        i += 1;
-        child
-    });
+    let mut child_ids = child_ids.into_iter();
+    let out_node = node
+        .clone()
+        .map_children(|_| child_ids.next().expect("child count matches arity"));
     out.push(out_node, canon_id)
 }
 

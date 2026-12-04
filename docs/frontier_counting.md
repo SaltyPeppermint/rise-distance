@@ -20,7 +20,7 @@ are used to draw novel terms directly without rejection.
 >
 > **Where the code lives:**
 > - [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) —
->   `NovelTermCount`, `NovelScan`, `PrevNode`, `classify_reachable`, `GroupedPrevRaw`
+>   `NovelTermCount`, `NovelScan`, `PrevNode`, `classify_reachable`, `group_prev_raw`
 > - [`src/previous.rs`](../src/previous.rs) — `PrevId`, `PrevSnapshot`,
 >   `RollingSnapshots`, `Boundary`
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
@@ -117,15 +117,14 @@ This yields three immediate savings:
 
 ## 4. Lazy per-`pc` materialization and pruning-aware liveness
 
-For changed, non-brand-new reachable classes, `GroupedPrevRaw` builds a compact
-CSR index (`offsets` + `Vec<u32>`, ~4 bytes per relevant raw node) grouping
-raw indices `0..prev_raw_count` by `curr.find(raw)`.
+For changed, non-brand-new reachable classes, `group_prev_raw` groups raw
+indices `0..prev_raw_count` by `curr.find(raw)` into a `HashMap<Id, Vec<Id>>`.
 
 When a changed class $c$ first activates inside `search_min_size` (at
-$s_c = \min(c)$), `NovelScan::materialize_prev_nodes` reads only $c$'s slice of
-raw nodes and keeps those whose canonical `curr` image is **live** — i.e., still
-present in the sorted `curr[c].nodes` (checked via `binary_search`, allocation-free
-for leaves).
+$s_c = \min(c)$), `NovelScan::materialize_prev_nodes` removes and consumes $c$'s
+`Vec<Id>` of raw indices and keeps those whose canonical `curr` image is
+**live** — i.e., still present in the sorted `curr[c].nodes` (checked via
+`binary_search`, allocation-free for leaves).
 
 > **Why the liveness filter is required:** Under `Math::ConstantFold`,
 > `Analysis::modify` prunes non-leaf e-nodes when a class folds to a constant.
@@ -155,7 +154,7 @@ $O(\log d)$ binary search during drawing.
 
 ```text
 classify_reachable(curr, prev, root)         // compute U; if root ∈ U, return Err(0)
-grouped_raw = GroupedPrevRaw::build(...)     // CSR over changed non-brand-new classes
+prev_raw_by_class = group_prev_raw(...)      // HashMap<Id, Vec<Id>> over changed classes
 
 for L in root_min..=upper:
     activate classes with L_0(c) <= L        // A* min-heap ordered by ctx(c) + min(c)
@@ -169,7 +168,7 @@ for L in root_min..=upper:
             novel = whole_count - sum_pc joint[pc][L]
             term_count += novel
             if term_count >= min_extractable:
-                drop A* heap, active buckets, mins, grouped_raw, suffix caches
+                drop A* heap, active buckets, mins, prev_raw_by_class, suffix caches
                 return Ok((L, NovelTermCount::assemble(...)))
 
 return Err(term_count)

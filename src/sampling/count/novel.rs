@@ -60,90 +60,35 @@ enum PrevOwner {
     Multiple,
 }
 
-/// Compact CSR index mapping each changed, non-brand-new reachable `curr` class
-/// to its raw node indices in `0..prev_raw_count`.
-struct GroupedPrevRaw {
-    class_to_slot: HashMap<Id, usize>,
-    offsets: Vec<usize>,
-    raw_ids: Vec<u32>,
-}
-
-impl GroupedPrevRaw {
-    fn build<L: Language, N: Analysis<L>>(
-        curr: &EGraph<L, N>,
-        prev_raw_count: usize,
-        reachable: &HashSet<Id>,
-        unchanged: &HashMap<Id, PrevId>,
-        owners: &HashMap<Id, PrevOwner>,
-    ) -> Self {
-        let mut class_to_slot = HashMap::default();
-        for &c in reachable {
-            if !unchanged.contains_key(&c) && owners.contains_key(&c) {
-                let slot = class_to_slot.len();
-                class_to_slot.insert(c, slot);
-            }
-        }
-        let num_classes = class_to_slot.len();
-        if num_classes == 0 {
-            return Self {
-                class_to_slot,
-                offsets: Vec::new(),
-                raw_ids: Vec::new(),
-            };
-        }
-
-        let mut counts = vec![0; num_classes];
-        for raw_idx in 0..prev_raw_count {
-            let c = curr.find(Id::from(raw_idx));
-            if let Some(&slot) = class_to_slot.get(&c) {
-                counts[slot] += 1;
-            }
-        }
-
-        let mut offsets = Vec::with_capacity(num_classes + 1);
-        let mut running = 0;
-        for &count in &counts {
-            offsets.push(running);
-            running += count;
-        }
-        offsets.push(running);
-
-        let mut cursor = offsets[..num_classes].to_vec();
-        let mut raw_ids = vec![0; running];
-        for raw_idx in 0..prev_raw_count {
-            let c = curr.find(Id::from(raw_idx));
-            if let Some(&slot) = class_to_slot.get(&c) {
-                raw_ids[cursor[slot]] =
-                    u32::try_from(raw_idx).expect("raw e-node index fits in u32");
-                cursor[slot] += 1;
-            }
-        }
-
-        Self {
-            class_to_slot,
-            offsets,
-            raw_ids,
+/// Group raw node ids in `0..prev_raw_count` by their `curr` class for
+/// changed, non-brand-new reachable classes.
+fn group_prev_raw<L: Language, N: Analysis<L>>(
+    curr: &EGraph<L, N>,
+    prev_raw_count: usize,
+    reachable: &HashSet<Id>,
+    unchanged: &HashMap<Id, PrevId>,
+) -> HashMap<Id, Vec<Id>> {
+    let mut grouped = HashMap::default();
+    for raw_idx in 0..prev_raw_count {
+        let raw_id = Id::from(raw_idx);
+        let c = curr.find(raw_id);
+        if reachable.contains(&c) && !unchanged.contains_key(&c) {
+            grouped.entry(c).or_insert_with(Vec::new).push(raw_id);
         }
     }
-
-    fn raw_nodes_of(&self, class: Id) -> &[u32] {
-        let Some(&slot) = self.class_to_slot.get(&class) else {
-            return &[];
-        };
-        &self.raw_ids[self.offsets[slot]..self.offsets[slot + 1]]
-    }
+    grouped
 }
 
 /// Coinductively compute the unchanged set `U` among classes reachable from
 /// `root` using raw-node indices (exact under pruning analyses and cycles).
 ///
-/// Returns `(reachable, unchanged, owners)` where `unchanged` maps each
-/// `c ∈ U` to its unique `prev` class `phi(c)`.
+/// Returns `(reachable, unchanged)` where `unchanged` maps each `c ∈ U` to its
+/// unique `prev` class `phi(c)`.
 fn classify_reachable<L: Language, N: Analysis<L>>(
     curr: &EGraph<L, N>,
     prev: &PrevSnapshot,
     root: Id,
-) -> (HashSet<Id>, HashMap<Id, PrevId>, HashMap<Id, PrevOwner>) {
+) -> (HashSet<Id>, HashMap<Id, PrevId>) {
     let prev_raw_count = prev.raw_node_count();
     let total_raw_count = curr.nodes().len();
     assert!(
@@ -157,13 +102,15 @@ fn classify_reachable<L: Language, N: Analysis<L>>(
     let mut stack = vec![root];
     reachable.insert(root);
     while let Some(c) = stack.pop() {
-        for node in &curr[c].nodes {
-            for &ch in node.children() {
-                let child = curr.find(ch);
-                parents.entry(child).or_insert_with(Vec::new).push(c);
-                if reachable.insert(child) {
-                    stack.push(child);
-                }
+        for child in curr[c]
+            .nodes
+            .iter()
+            .flat_map(Language::children)
+            .map(|&ch| curr.find(ch))
+        {
+            parents.entry(child).or_insert_with(Vec::new).push(c);
+            if reachable.insert(child) {
+                stack.push(child);
             }
         }
     }
@@ -191,18 +138,16 @@ fn classify_reachable<L: Language, N: Analysis<L>>(
 
     // 3. Seed `changed` with classes failing Condition 1 (brand-new or merged)
     //    or Condition 2 (any raw node added at index >= prev_raw_count).
-    let mut changed = HashSet::default();
-    for raw_idx in prev_raw_count..total_raw_count {
-        let c = curr.find(Id::from(raw_idx));
-        if reachable.contains(&c) {
-            changed.insert(c);
-        }
-    }
-    for &c in &reachable {
-        if !matches!(owners.get(&c), Some(PrevOwner::One(_))) {
-            changed.insert(c);
-        }
-    }
+    let mut changed = (prev_raw_count..total_raw_count)
+        .map(|idx| curr.find(Id::from(idx)))
+        .filter(|c| reachable.contains(c))
+        .chain(
+            reachable
+                .iter()
+                .copied()
+                .filter(|c| !matches!(owners.get(c), Some(PrevOwner::One(_)))),
+        )
+        .collect::<HashSet<_>>();
 
     // 4. Propagate `changed` upward along reverse edges.
     let mut work = changed.iter().copied().collect::<Vec<_>>();
@@ -217,24 +162,26 @@ fn classify_reachable<L: Language, N: Analysis<L>>(
     }
 
     // 5. Remaining reachable classes form the coinductive unchanged set `U`.
-    let mut unchanged = HashMap::default();
-    for &c in &reachable {
-        if !changed.contains(&c) {
+    let unchanged = reachable
+        .iter()
+        .copied()
+        .filter(|c| !changed.contains(c))
+        .map(|c| {
             let PrevOwner::One(phi_c) = owners[&c] else {
                 unreachable!("unchanged class must have a unique prev owner");
             };
-            unchanged.insert(c, phi_c);
-        }
-    }
+            (c, phi_c)
+        })
+        .collect();
 
-    (reachable, unchanged, owners)
+    (reachable, unchanged)
 }
 
 struct NovelScan<'a, L: Language, N: Analysis<L>> {
     curr: &'a EGraph<L, N>,
     prev: &'a PrevSnapshot,
     unchanged: HashMap<Id, PrevId>,
-    grouped_raw: GroupedPrevRaw,
+    prev_raw_by_class: HashMap<Id, Vec<Id>>,
     /// Per active changed `curr` class: `prev` classes with at least one live node.
     class_pcs: HashMap<Id, Vec<PrevId>>,
     /// Per active changed `prev` class: live, deduplicated, sorted `prev` e-nodes.
@@ -247,10 +194,9 @@ impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
     /// Lazily materialize live, deduplicated `prev` e-nodes for a newly
     /// activated changed class.
     fn materialize_prev_nodes(&mut self, class: Id) {
-        let raw_ids = self.grouped_raw.raw_nodes_of(class);
-        if raw_ids.is_empty() {
+        let Some(raw_ids) = self.prev_raw_by_class.remove(&class) else {
             return;
-        }
+        };
 
         let curr_nodes = &self.curr[class].nodes;
         debug_assert!(
@@ -260,9 +206,8 @@ impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
 
         let all_raw = self.curr.nodes();
         let mut by_pc = HashMap::default();
-        for &raw_idx in raw_ids {
-            let raw_usize = raw_idx as usize;
-            let raw_node = &all_raw[raw_usize];
+        for raw_id in raw_ids {
+            let raw_node = &all_raw[usize::from(raw_id)];
 
             // Pruning-aware liveness filter: a `prev` e-node is live iff its
             // canonical `curr` image is still present in `curr[class].nodes`.
@@ -276,7 +221,7 @@ impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
                 continue;
             };
 
-            let pc = self.prev.find(Id::from(raw_usize));
+            let pc = self.prev.find(raw_id);
             let prev_children = raw_node
                 .children()
                 .iter()
@@ -298,6 +243,56 @@ impl<L: Language, N: Analysis<L>> NovelScan<'_, L, N> {
             }
         }
     }
+    fn step_joint_class(
+        &mut self,
+        class: Id,
+        size: usize,
+        min_sizes: &HashMap<Id, usize>,
+    ) -> BigUint {
+        let Some(pcs) = self.class_pcs.get(&class) else {
+            return BigUint::ZERO;
+        };
+        let mut non_novel = BigUint::ZERO;
+        for &pc in pcs {
+            let mut pc_count = BigUint::ZERO;
+            for (prev_node_idx, pn) in self.prev_nodes[&pc].iter().enumerate() {
+                if !search::node_fits(
+                    self.curr,
+                    &self.curr[class].nodes[pn.node_idx],
+                    size,
+                    min_sizes,
+                ) {
+                    continue;
+                }
+                if let Some(c) = super::node_count_with(
+                    &mut self.joint.suffix,
+                    (pc, prev_node_idx),
+                    &pn.prev_children,
+                    size - 1,
+                    |&child_pc| {
+                        let child_c = self.curr.find(child_pc.raw());
+                        if self.unchanged.contains_key(&child_c) {
+                            self.whole.data().get(&child_c)
+                        } else {
+                            self.joint.data.get(&child_pc)
+                        }
+                    },
+                    |&child_pc| min_sizes[&self.curr.find(child_pc.raw())],
+                ) {
+                    pc_count += c;
+                }
+            }
+            if pc_count != BigUint::ZERO {
+                non_novel += &pc_count;
+                self.joint
+                    .data
+                    .entry(pc)
+                    .or_default()
+                    .insert(size, pc_count);
+            }
+        }
+        non_novel
+    }
 }
 
 impl<L: Language, N: Analysis<L>> IncrementalScan for NovelScan<'_, L, N> {
@@ -317,71 +312,23 @@ impl<L: Language, N: Analysis<L>> IncrementalScan for NovelScan<'_, L, N> {
             self.materialize_prev_nodes(class);
         }
 
-        let mut non_novel = BigUint::ZERO;
-        if let Some(pcs) = self.class_pcs.get(&class) {
-            let total = size - 1;
-            let curr = self.curr;
-            let curr_nodes = &curr[class].nodes;
-            let whole_data = self.whole.data();
-            let unchanged = &self.unchanged;
-
-            for &pc in pcs {
-                let nodes = &self.prev_nodes[&pc];
-                let mut pc_count = BigUint::ZERO;
-                for (prev_node_idx, pn) in nodes.iter().enumerate() {
-                    let curr_node = &curr_nodes[pn.node_idx];
-                    if !search::node_fits(curr, curr_node, size, min_sizes) {
-                        continue;
-                    }
-                    let joint_data = &self.joint.data;
-                    if let Some(c) = super::node_count_with(
-                        &mut self.joint.suffix,
-                        (pc, prev_node_idx),
-                        &pn.prev_children,
-                        total,
-                        |&child_pc| {
-                            let child_c = curr.find(child_pc.raw());
-                            if unchanged.contains_key(&child_c) {
-                                whole_data.get(&child_c)
-                            } else {
-                                joint_data.get(&child_pc)
-                            }
-                        },
-                        |&child_pc| min_sizes[&curr.find(child_pc.raw())],
-                    ) {
-                        pc_count += c;
-                    }
-                }
-                if pc_count != BigUint::ZERO {
-                    non_novel += &pc_count;
-                    self.joint
-                        .data
-                        .entry(pc)
-                        .or_default()
-                        .insert(size, pc_count);
-                }
-            }
-        }
-
+        let non_novel = self.step_joint_class(class, size, min_sizes);
         let whole_count = whole_count?;
         debug_assert!(whole_count >= non_novel);
         let novel = whole_count - non_novel;
         (novel != BigUint::ZERO).then_some(novel)
     }
 
-    fn finish(self) -> Self::Output {
-        let curr = self.curr;
-        let unchanged = self.unchanged;
-        let mut prev_nodes = self.prev_nodes;
-        drop(self.grouped_raw);
+    fn finish(mut self) -> Self::Output {
+        drop(self.prev_raw_by_class);
         drop(self.class_pcs);
         let whole = self.whole.into_data();
         let joint = self.joint.into_data();
 
-        prev_nodes.retain(|pc, _| joint.contains_key(pc));
-        prev_nodes.shrink_to_fit();
+        self.prev_nodes.retain(|pc, _| joint.contains_key(pc));
+        self.prev_nodes.shrink_to_fit();
 
-        NovelTermCount::assemble(curr, whole, joint, unchanged, prev_nodes)
+        NovelTermCount::assemble(self.curr, whole, joint, self.unchanged, self.prev_nodes)
     }
 }
 
@@ -405,21 +352,19 @@ impl NovelTermCount {
     ) -> Result<(usize, Self), BigUint> {
         assert!(curr.clean);
         let root = curr.find(root);
-        let (reachable, unchanged, owners) = classify_reachable(curr, prev, root);
+        let (reachable, unchanged) = classify_reachable(curr, prev, root);
         if unchanged.contains_key(&root) {
             return Err(BigUint::ZERO);
         }
 
-        let grouped_raw =
-            GroupedPrevRaw::build(curr, prev.raw_node_count(), &reachable, &unchanged, &owners);
+        let prev_raw_by_class = group_prev_raw(curr, prev.raw_node_count(), &reachable, &unchanged);
         drop(reachable);
-        drop(owners);
 
         let scan = NovelScan {
             curr,
             prev,
             unchanged,
-            grouped_raw,
+            prev_raw_by_class,
             class_pcs: HashMap::default(),
             prev_nodes: HashMap::default(),
             whole: WholeScan::new(curr),
@@ -607,7 +552,7 @@ mod tests {
         curr.rebuild();
 
         let root_canon = curr.find(root);
-        let (reachable, unchanged, _) = classify_reachable(&curr, &prev, root_canon);
+        let (reachable, unchanged) = classify_reachable(&curr, &prev, root_canon);
         assert!(!reachable.contains(&curr.find(unreachable)));
         assert!(unchanged.contains_key(&curr.find(c)));
         assert!(unchanged.contains_key(&curr.find(ln_c)));

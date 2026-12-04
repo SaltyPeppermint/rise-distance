@@ -30,7 +30,7 @@ impl<'a, L: Language, N: Analysis<L>> WholeScan<'a, L, N> {
     ///
     /// Precondition: every child `(c_i, s_i)` readable at `size` has already
     /// been finalized in `self.whole.data` (guaranteed by decreasing `ctx`
-    /// order in [`budgets::search_min_size`]).
+    /// order in [`search::search_min_size`]).
     pub(super) fn step_class_count(
         &mut self,
         class: Id,
@@ -38,20 +38,21 @@ impl<'a, L: Language, N: Analysis<L>> WholeScan<'a, L, N> {
         min_sizes: &HashMap<Id, usize>,
     ) -> Option<BigUint> {
         assert!(self.egraph.clean);
-        let total = size - 1;
-        let count = self.egraph[class]
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| search::node_fits(self.egraph, node, size, min_sizes))
-            .filter_map(|(node_idx, node)| {
-                debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
+        let mut count = BigUint::ZERO;
+        for (node_idx, node) in self.egraph[class].nodes.iter().enumerate() {
+            if !search::node_fits(self.egraph, node, size, min_sizes) {
+                continue;
+            }
+            debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
+            if let Some(c) =
                 self.whole
-                    .node_count((class, node_idx), node.children(), total, |&c| {
+                    .node_count((class, node_idx), node.children(), size - 1, |&c| {
                         min_sizes[&c]
                     })
-            })
-            .sum::<BigUint>();
+            {
+                count += c;
+            }
+        }
         if count == BigUint::ZERO {
             None
         } else {

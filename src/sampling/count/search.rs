@@ -77,8 +77,7 @@ where
     let root = egraph.find(root);
     let mins = min_sizes(egraph);
     let root_min = mins[&root];
-    let max_size = reachable_max_size(egraph, root);
-    let upper = max_size.unwrap_or(usize::MAX);
+    let upper = reachable_max_size(egraph, root).unwrap_or(usize::MAX);
     let threshold = BigUint::from(min_extractable);
 
     // Min-heap ordered by `(l0, ctx, id)` where `l0 = ctx + min(id)`.
@@ -144,16 +143,14 @@ where
             }
         }
 
-        let mut root_count = None;
-        for (ctx, classes) in active_by_ctx.iter().enumerate().rev() {
+        debug_assert_eq!(active_by_ctx[0], [root]);
+        for (ctx, classes) in active_by_ctx.iter().enumerate().skip(1).rev() {
             let size = limit - ctx;
             for &class in classes {
-                let count = scan.step_class(class, size, &mins);
-                if class == root {
-                    root_count = count;
-                }
+                scan.step_class(class, size, &mins);
             }
         }
+        let root_count = scan.step_class(root, limit, &mins);
 
         if let Some(count) = root_count {
             term_count += count;

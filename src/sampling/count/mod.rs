@@ -59,13 +59,12 @@ impl<K: Eq + Hash, N: Eq + Hash> LayerTable<K, N> {
     where
         M: FnMut(&K) -> usize,
     {
-        let data = &self.data;
         node_count_with(
             &mut self.suffix,
             node_key,
             children,
             total,
-            |k| data.get(k),
+            |k| self.data.get(k),
             child_min,
         )
     }
@@ -96,12 +95,14 @@ where
     M: FnMut(&K) -> usize,
 {
     sampling::convolve_slice_at(children, total, &hist_of, |first, middle, last| {
-        let mut prefix_mins = SmallVec::<[usize; 4]>::with_capacity(middle.len());
-        let mut acc = child_min(first);
-        for m in middle {
-            prefix_mins.push(acc);
-            acc += child_min(m);
-        }
+        let prefix_mins = middle
+            .iter()
+            .scan(child_min(first), |acc, m| {
+                let prev = *acc;
+                *acc += child_min(m);
+                Some(prev)
+            })
+            .collect::<SmallVec<[_; 4]>>();
 
         let tables = suffix
             .entry(node_key)
