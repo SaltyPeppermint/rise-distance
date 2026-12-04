@@ -48,7 +48,7 @@ BASE_FLAGS: dict[str, Any] = {
     # "sample_region": "frontier",
     # "sample_policy": "count",
     "tree_width": 30,
-    "full_union": False,
+    # "full_union": False,
     "guides_per_attempt": 100,
     # "search_policy": "dfs",
     "sampling_backoff": "linear",
@@ -63,12 +63,12 @@ BUDGETS: tuple[dict[str, Any], ...] = (
 )
 
 GRID: dict[str, tuple[Any, ...]] = {
-    # "seed": (123, 456),
+    "seed": (123, 456),
     "sample_policy": ("uniform", "count"),
     # "tree_width": (2, 6),
     # "sampling_backoff": ("gallop", "linear"),
     "search_policy": ("dfs", "bfs"),
-    # "full_union": (True, False),
+    "full_union": (True, False),
     # "guides_per_attempt": (1,2,5),
     "sample_region": ("frontier", "whole", "mixed"),
 }
