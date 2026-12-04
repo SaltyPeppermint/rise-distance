@@ -2,19 +2,17 @@
 
 mod count;
 mod draw;
-mod weigher;
 
 use std::borrow::Borrow;
 
 use num_bigint::BigUint;
-use smallvec::SmallVec;
 
 use crate::utils::HashMap;
 
 pub use draw::{FrontierPackage, SamplePackage, WholePackage};
 
 /// Inline `SmallVec` capacity for per-node child slices (most operators are unary or binary).
-pub(crate) const INLINE_ARITY: usize = 2;
+const INLINE_ARITY: usize = 2;
 
 /// Add the convolution of `a` and `b` (capped at `budget`) into `out`.
 fn convolve_into(
@@ -80,14 +78,14 @@ fn convolve_entry(
 ///
 /// Handles arities 0, 1, and 2 directly and delegates arity >= 3 to
 /// `convolve_many(first, middle, last)`.
-fn convolve_slice_at<'a, T, L, M>(
+fn convolve_slice_at<'a, 'b, T, L, M>(
     items: &'a [T],
     total: usize,
     mut hist_of: L,
     convolve_many: M,
 ) -> Option<BigUint>
 where
-    L: FnMut(&'a T) -> Option<&'a HashMap<usize, BigUint>>,
+    L: FnMut(&'a T) -> Option<&'b HashMap<usize, BigUint>>,
     M: FnOnce(&'a T, &'a [T], &'a T) -> Option<BigUint>,
 {
     let count = match items {
@@ -140,53 +138,4 @@ fn suffix_convolutions<H: Borrow<HashMap<usize, BigUint>>>(
     }
 
     suffix
-}
-
-/// Greedily allocate up to `count` sample requests across ascending sizes in
-/// `histogram`.
-fn greedy_distribute_alloc(count: usize, histogram: &HashMap<usize, BigUint>) -> Vec<(usize, u64)> {
-    let mut sizes = histogram.keys().copied().collect::<Vec<_>>();
-    sizes.sort_unstable();
-
-    let mut remaining = u64::try_from(count).unwrap();
-    let mut requests = Vec::new();
-    for size in sizes {
-        if remaining == 0 {
-            break;
-        }
-        let available = u64::try_from(&histogram[&size]).unwrap_or(u64::MAX);
-        let take = remaining.min(available);
-        if take > 0 {
-            requests.push((size, take));
-            remaining -= take;
-        }
-    }
-    requests
-}
-
-/// Cartesian product over an iterator of per-slot option iterators.
-/// For zero slots, returns `[[]]` (a single empty combination).
-fn cartesian_product<T, S, I>(slots: I) -> Vec<SmallVec<[T; INLINE_ARITY]>>
-where
-    T: Copy,
-    S: IntoIterator<Item = T>,
-    I: IntoIterator<Item = S>,
-{
-    let mut combos = vec![SmallVec::new()];
-    for slot in slots {
-        let options = slot.into_iter().collect::<SmallVec<[T; 4]>>();
-        if options.is_empty() {
-            return Vec::new();
-        }
-        let mut next = Vec::with_capacity(combos.len() * options.len());
-        for prefix in &combos {
-            for &opt in &options {
-                let mut combo = prefix.clone();
-                combo.push(opt);
-                next.push(combo);
-            }
-        }
-        combos = next;
-    }
-    combos
 }

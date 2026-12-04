@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::eqsat::runner::TrackedRunner;
 use crate::origin::Guide;
-use crate::previous::{PrevIndex, PrevSnapshot, RollingSnapshots};
+use crate::previous::{PrevSnapshot, RollingSnapshots};
 
 use memory::MemoryReport;
 
@@ -315,16 +315,15 @@ impl<L: Language, N: Analysis<L>> EqsatResult<L, N> {
         self.root
     }
 
-    /// Reconstruct the previous-boundary lookup index from `curr` without mutating it.
+    /// Compact partition snapshot of the previous rebuilt boundary.
     ///
     /// # Panics
     ///
-    /// Panics if [`run`] was invoked with `track_prev = false`.
-    pub(crate) fn prev_index(&self) -> PrevIndex<L> {
+    /// Panics if [`EqsatConfig::run`] was invoked with `track_prev = false`.
+    pub(crate) const fn prev_snapshot(&self) -> &PrevSnapshot {
         self.prev_snapshot
             .as_ref()
-            .expect("EqsatResult built without track_prev cannot reconstruct PrevIndex")
-            .prev_index(&self.curr)
+            .expect("EqsatResult built without track_prev has no PrevSnapshot")
     }
 
     /// Per-iteration metadata, starting with the initial e-graph iteration.
@@ -355,7 +354,6 @@ impl<L: Language, N: Analysis<L>> EqsatResult<L, N> {
 mod tests {
     use super::*;
     use crate::langs::math::{self, ConstantFold, Math};
-    use crate::previous::PreviousLookup;
     use crate::utils;
 
     #[test]
@@ -375,24 +373,20 @@ mod tests {
 
         let result = config
             .run::<Math, (), _>(&start, rules.iter(), true)
-            .expect("three boundary states should produce a previous index");
-        let prev = result.prev_index();
+            .expect("three boundary states should produce a previous snapshot");
+        let prev = result.prev_snapshot();
 
         let a = prev
-            .lookup(math::sym("a"))
+            .lookup_in(result.curr(), &math::sym("a"))
             .expect("a existed at the boundary");
         let b = prev
-            .lookup(math::sym("b"))
+            .lookup_in(result.curr(), &math::sym("b"))
             .expect("b existed at the boundary");
         assert_eq!(a, b, "a and b were already unioned at the boundary");
         assert!(
-            prev.lookup(math::sym("c")).is_none(),
+            prev.lookup_in(result.curr(), &math::sym("c")).is_none(),
             "c was added only in the final distinct state"
         );
-
-        let prev_again = result.prev_index();
-        assert!(prev_again.lookup(math::sym("a")).is_some());
-        assert!(prev_again.lookup(math::sym("c")).is_none());
     }
 
     #[test]
@@ -413,15 +407,17 @@ mod tests {
 
         let result = config
             .run::<Math, (), _>(&start, rules.iter(), true)
-            .expect("three growing iterations should produce a previous index");
+            .expect("three growing iterations should produce a previous snapshot");
         assert_eq!(result.stop_reason(), &StopReason::IterationLimit(3));
-        let prev = result.prev_index();
+        let prev = result.prev_snapshot();
 
-        let a = prev.lookup(math::sym("a")).unwrap();
-        let c = prev.lookup(math::sym("c")).expect("iter 1 already added c");
+        let a = prev.lookup_in(result.curr(), &math::sym("a")).unwrap();
+        let c = prev
+            .lookup_in(result.curr(), &math::sym("c"))
+            .expect("iter 1 already added c");
         assert_eq!(a, c);
         assert!(
-            prev.lookup(math::sym("d")).is_none(),
+            prev.lookup_in(result.curr(), &math::sym("d")).is_none(),
             "d was only added in the final iteration"
         );
     }

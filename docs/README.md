@@ -31,17 +31,18 @@ Each document builds on the ones before it:
    AST size uniformly from a grammar before any e-graph exists, including
    well-scoped binder operators (`Diff`, `Integral`).
 2. **[Counting terms in an e-graph](egraph_counting.md)** — How size-layered
-   dynamic programming (`LayerTable`) handles cyclic e-graphs, how root budgets
-   (`RootBudgets`) skip irrelevant subgraphs, and how geometric cap doubling
-   (`search_min_size`) finds the smallest size with enough terms.
+   dynamic programming (`LayerTable`) handles cyclic e-graphs, and how
+   incremental A\* stepping via shortest-path context costs (`search_min_size`)
+   activates classes lazily and finds the smallest size with enough terms
+   without cap overshoot.
 3. **[Drawing terms from an e-graph](egraph_drawing.md)** — How top-down
-   construction (`GraphDrawer`, `draw_children`), pluggable selection policies
+   construction (`GraphDrawer`, `draw_node`), pluggable selection policies
    (`Weigher`: `Count`, `Uniform`, `Smallest`), and `SampledTrie` draw distinct
    terms without replacement and with zero rejection retries.
 4. **[Counting novel frontier terms](frontier_counting.md)** — Extending
-   e-graph counting to separate terms shared with `prev` (`joint`) from genuinely
-   new terms (`novel`) via match enumeration and simultaneous whole/joint
-   scanning.
+   e-graph counting with coinductive unchanged-class collapse, `prev`-class
+   refinement with pruning-aware liveness filtering, and simultaneous
+   whole/joint incremental stepping.
 5. **[Drawing novel frontier terms](frontier_drawing.md)** — Extending top-down
    drawing with a two-state tree automaton (`Novel` / `SharedWith`) so every
    drawn term is guaranteed absent from `prev`, with a full worked example and
@@ -52,11 +53,11 @@ Each document builds on the ones before it:
 | Stage | Key types | Source |
 | :--- | :--- | :--- |
 | Grammar seed sampling | `Grammar`, `Samplable`, `SizeUniformSampler` | [`src/generator.rs`](../src/generator.rs) |
-| Root budgets & cap search | `RootBudgets`, `ReachableSummary`, `SizeScan`, `search_min_size` | [`src/sampling/count/budgets.rs`](../src/sampling/count/budgets.rs) |
-| Size-layered DP kernel | `LayerTable` | [`src/sampling/count/mod.rs`](../src/sampling/count/mod.rs) |
+| Incremental search & context costs | `min_sizes`, `node_fits`, `IncrementalScan`, `search_min_size` | [`src/sampling/count/search.rs`](../src/sampling/count/search.rs) |
+| Size-layered DP kernel | `LayerTable`, `node_count_with` | [`src/sampling/count/mod.rs`](../src/sampling/count/mod.rs) |
 | Whole-graph counting | `whole::count`, `WholeScan` | [`src/sampling/count/whole.rs`](../src/sampling/count/whole.rs) |
-| Novel frontier counting | `NovelTermCount`, `NovelScan`, `NodeMatch`, `enumerate_matches` | [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) |
-| Previous-boundary lookup | `PrevId`, `PrevIndex`, `PreviousLookup` | [`src/previous.rs`](../src/previous.rs) |
-| Shared drawing & policies | `Package`, `GraphDrawer`, `CountTable`, `Drawer`, `SamplePackage`, `draw_children`, `Weigher`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/weigher.rs`](../src/sampling/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
+| Novel frontier counting | `NovelTermCount`, `NovelScan`, `PrevNode`, `classify_reachable` | [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) |
+| Previous-boundary snapshots | `PrevId`, `PrevSnapshot`, `RollingSnapshots`, `Boundary` | [`src/previous.rs`](../src/previous.rs) |
+| Shared drawing & policies | `Package`, `GraphDrawer`, `CountTable`, `SamplePackage`, `draw_node`, `Weigher`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
 | Whole-graph drawing | `WholePackage`, `WholeContext` | [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) |
 | Novel frontier drawing | `FrontierPackage`, `FrontierContext`, `State` | [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) |

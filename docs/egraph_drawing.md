@@ -17,11 +17,11 @@ and frontier sampling:
 
 > **Where the code lives:**
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — `Package`,
->   `GraphDrawer`, `CountTable`, `Drawer` trait, `SamplePackage` trait,
->   `draw_children`
+>   `GraphDrawer`, `CountTable`, `SamplePackage` trait,
+>   `draw_node`
 > - [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) —
 >   `WholePackage` (`Package<'a, L, N, ClassHistograms>`) and `WholeContext`
-> - [`src/sampling/weigher.rs`](../src/sampling/weigher.rs) — `Choice` and
+> - [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs) — `Choice` and
 >   `Weigher` (`Count` / `Uniform`)
 > - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
 >   and `DrawCursor`
@@ -33,13 +33,13 @@ and frontier sampling:
 When `package.draw_samples(count, policy, seed)` is called:
 
 - For **`Policy::Smallest`**, it ignores `count` and returns one deterministic
-  term at the smallest available size (`Drawer::smallest`, using a fixed seed
+  term at the smallest available size (`GraphDrawer::smallest`, using a fixed seed
   `[0, 0]`).
 - For **`Policy::Count`** and **`Policy::Uniform`**, `greedy_distribute_alloc`
   walks `root_histogram()` in **ascending size order**, taking as many terms as
   available from each size bucket until `count` terms are allocated.
 
-`Drawer::draw_batch` then checks up front that every requested `(size, req)`
+`GraphDrawer::draw_batch` then checks up front that every requested `(size, req)`
 bucket has at least `req` terms (returning `Err(DrawingError::InsufficientTerms)`
 otherwise), draws each bucket without replacement, and sorts the drawn terms in
 each bucket for deterministic output ordering.
@@ -54,7 +54,7 @@ To draw one term of exact size `s` from canonical e-class `c` (`WholeContext::co
    size-`s` terms it can produce by convolving its children's histograms at
    `child_budget = s - 1` (`convolve_at`). Drop any e-node with count `0`.
 2. **Pick one e-node** using `Weigher`.
-3. **Split `child_budget = s - 1` among the children (`draw_children`):**
+3. **Split `child_budget = s - 1` among the children (`draw_node`):**
    - For a **leaf** (arity 0): nothing to split.
    - For a **unary** node (arity 1): the single child gets `s - 1`.
    - For **arity `k >= 2`**: build right-to-left suffix convolutions

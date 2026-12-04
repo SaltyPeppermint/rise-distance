@@ -53,10 +53,6 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     seed: u64,
 
-    /// Initial headroom added to `min_size(root)` after trying `min_size(root)` itself, doubled on retry.
-    #[arg(long, default_value_t = 1)]
-    size_search_step: usize,
-
     /// Policy used to draw samples.
     #[arg(long, value_enum)]
     policy: Policy,
@@ -161,12 +157,12 @@ where
         SampleRegion::Whole => draw_from_package(
             args,
             args.n_samples,
-            WholePackage::build(result, args.size_search_step, args.n_samples),
+            WholePackage::build(result, args.n_samples),
         )?,
         SampleRegion::Frontier => draw_from_package(
             args,
             args.n_samples,
-            FrontierPackage::build(result, args.size_search_step, args.n_samples),
+            FrontierPackage::build(result, args.n_samples),
         )?,
         SampleRegion::Mixed => {
             if args.n_samples == 0 || !args.n_samples.is_multiple_of(2) {
@@ -176,16 +172,8 @@ where
                 ));
             }
             let half = args.n_samples / 2;
-            let whole = draw_from_package(
-                args,
-                half,
-                WholePackage::build(result, args.size_search_step, half),
-            )?;
-            let frontier = draw_from_package(
-                args,
-                half,
-                FrontierPackage::build(result, args.size_search_step, half),
-            )?;
+            let whole = draw_from_package(args, half, WholePackage::build(result, half))?;
+            let frontier = draw_from_package(args, half, FrontierPackage::build(result, half))?;
             whole
                 .into_iter()
                 .zip(frontier)

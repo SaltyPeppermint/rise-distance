@@ -1,12 +1,13 @@
 # 5. Drawing novel frontier terms
 
 With `NovelTermCount` built ([Counting novel frontier terms](frontier_counting.md)),
-we have four tables scoped to `(root, max_size)`:
+we have five tables scoped to `(root, max_size)`:
 
-- `novel[c][s]` — how many size-`s` terms in `curr` class `c` are absent from `prev`.
-- `joint[(c, pc)][s]` — how many size-`s` terms in `curr` class `c` also live in `prev` class `pc`.
-- `cover[c]` — the `prev` classes `pc` that have a nonempty `joint[(c, pc)]`.
-- `matches[(c, idx)]` — every `NodeMatch { prev_class, prev_children }` witnessing that e-node `idx` in `c` exists in `prev`.
+- `novel[c][s]` — how many size-`s` terms in changed `curr` class `c` are absent from `prev`.
+- `joint[pc][s]` — how many size-`s` terms in changed `curr` class `find_curr(pc)` also live in `prev` class `pc`.
+- `unchanged_whole[c][s]` — whole-graph counts for active unchanged classes `c ∈ U` (serving as `joint[phi(c)]`).
+- `cover[c]` — the `prev` classes `pc` with nonempty shared counts in `c`.
+- `prev_nodes[pc]` — live, deduplicated, sorted `PrevNode { node_idx, prev_children }` entries for each changed `pc` in `joint`.
 
 Now `FrontierContext` (driven via `GraphDrawer` / `CountTable` on
 `NovelTermCount`) draws terms from `root` that are **guaranteed** to be:
@@ -16,16 +17,16 @@ Now `FrontierContext` (driven via `GraphDrawer` / `CountTable` on
 4. **Terminating** even on cyclic e-graphs.
 
 It achieves this by plugging a **two-state tree automaton** into the exact same
-`draw_children`, `Weigher`, and `SampledTrie` machinery from
+`draw_node`, `Weigher`, and `SampledTrie` machinery from
 [Drawing terms from an e-graph](egraph_drawing.md).
 
 > **Where the code lives:**
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
 >   `FrontierPackage` (`Package<'a, L, N, NovelTermCount>`), `FrontierContext`,
->   `State`, `Branch`, `completes_some_match`
+>   `State`, `Branch`
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — shared
->   `Package`, `GraphDrawer`, `CountTable`, `Drawer`, `SamplePackage`, `draw_children`
-> - [`src/sampling/weigher.rs`](../src/sampling/weigher.rs) — `Weigher`
+>   `Package`, `GraphDrawer`, `CountTable`, `SamplePackage`, `draw_node`
+> - [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs) — `Weigher`
 > - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
 
 ---
@@ -92,20 +93,21 @@ At `(c, s, state)`, `FrontierContext::branches` produces all feasible `Branch`
 options — each carrying a `node_idx`, a `child_states` profile, the child
 histograms, and the exact count `convolve_at(child_hists, s - 1) > 0`.
 
-### Case A: `State::SharedWith(pc)` (`shared_branches`)
+### Case A: `State::SharedWith(pc)` (`shared_branches` / `WholeContext` delegation)
 
-We must build a term that lands in `prev` class `pc`. The only valid way is to
-pick an e-node `idx` in `c` and a `NodeMatch m` in `matches[(c, idx)]` with
-`m.prev_class == pc`, and force every child `i` into
-`State::SharedWith(m.prev_children[i])`:
+- **Unchanged class (`c ∈ U`):** every e-node in `curr[c]` and every descendant
+  is unchanged, so `FrontierContext::construct` delegates directly to
+  `WholeContext` backed by `unchanged_whole`.
+- **Changed class (`c ∉ U`):** we must build a term that lands in `prev` class
+  `pc`. `shared_branches` iterates `prev_nodes[pc]` directly and forces every
+  child `i` into `State::SharedWith(pn.prev_children[i])`:
 
 ```text
-for each (idx, node) in curr[c].nodes:
-    for each match m in matches[(c, idx)] where m.prev_class == pc:
-        child_states = [SharedWith(pc_i) for pc_i in m.prev_children]
-        child_hists  = [joint[(c_i, pc_i)] for each child]
-        if convolve_at(child_hists, s - 1) > 0:
-            emit Branch(idx, child_states, count, child_hists)
+for each pn in prev_nodes[pc]:
+    child_states = [SharedWith(pc_i) for pc_i in pn.prev_children]
+    child_hists  = [joint_histogram(c_i, pc_i) for each child]
+    if convolve_at(child_hists, s - 1) > 0:
+        emit Branch(pn.node_idx, child_states, count, child_hists)
 ```
 
 ### Case B: `State::Novel` (`novel_branches`)
@@ -117,21 +119,19 @@ slot_options[i] = [Novel] ++ [SharedWith(pc) for pc in cover[c_i]]
 ```
 
 We iterate over the Cartesian product of `slot_options` (each tuple is an
-**agreement profile**) and reject any profile that completes a recorded
-`NodeMatch` of `(c, idx)`:
+**agreement profile**) and reject any all-`SharedWith` profile that matches a
+live `PrevNode` in any `pc ∈ cover[c]` (checked via binary search in
+`prev_nodes[pc]`):
 
 ```text
 for each (idx, node) in curr[c].nodes:
     for each profile in cartesian_product(slot_options):
-        if completes_some_match(profile, matches[(c, idx)]):
+        if completes_prev_node(c, idx, profile):
             continue
         child_hists = [histogram(c_i, profile[i]) for each child]
         if convolve_at(child_hists, s - 1) > 0:
             emit Branch(idx, profile, count, child_hists)
 ```
-
-where `completes_some_match(profile, matches)` is true iff some `m` in `matches`
-has `profile == [SharedWith(pc) for pc in m.prev_children]`.
 
 ### Plugging into shared drawing
 
@@ -141,7 +141,7 @@ whole-graph drawing ([Drawing terms from an e-graph](egraph_drawing.md)):
 1. `Weigher` picks a `Branch` (using `Count` or `Uniform` weights minus
    `cursor.used(...)`).
 2. `cursor.step(branch_idx)` advances the `SampledTrie`.
-3. `draw::draw_children` splits `s - 1` among the children and calls
+3. `draw_node` splits `s - 1` among the children, calls
    `construct(child_id, child_size, branch.child_states[i], child_rest, cursor)`.
 
 `Weigher` and `SampledTrie` never need to know anything about novelty — they
@@ -160,17 +160,14 @@ curr:  M = { a, b },             R      = { Add(M, M) }
 
 Let's trace both counting and drawing at `root = R`, `s = 3`:
 
-1. **Match enumeration (`enumerate_matches`):**
-   - Leaf `a` in `M` matches `A` → `cover[M]` gets `A`.
-   - Leaf `b` in `M` matches `B` → `cover[M]` gets `B`.
-   - Node `Add(M, M)` in `R` tries all pairs in `{A, B} × {A, B}`. Only `(A, B)`
-     exists in `prev` (under `R_prev`), giving one match:
-     `NodeMatch { prev_class: R_prev, prev_children: [A, B] }`.
+1. **Live `prev` e-nodes (`prev_nodes`):**
+   - `M` is merged from `A` and `B`, with `prev_nodes[A] = [a]` and `prev_nodes[B] = [b]`.
+   - `R` has `prev_nodes[R_prev] = [(idx_Add, [A, B])]`.
 
 2. **Counts (`whole`, `joint`, `novel`):**
-   - `joint(M, A, 1) = 1` (`a`), `joint(M, B, 1) = 1` (`b`).
+   - `joint(A, 1) = 1` (`a`), `joint(B, 1) = 1` (`b`).
    - `whole(M, 1) = 2`, `non_novel(M, 1) = 1 + 1 = 2` → **`novel[M]` is empty**.
-   - `joint(R, R_prev, 3) = joint(M, A, 1) * joint(M, B, 1) = 1` (`Add(a, b)`).
+   - `joint(R_prev, 3) = joint(A, 1) * joint(B, 1) = 1` (`Add(a, b)`).
    - `whole(R, 3) = 2 * 2 = 4`, `non_novel(R, 3) = 1` → **`novel(R, 3) = 3`**.
 
 3. **Drawing at `(R, s = 3, State::Novel)`:**
@@ -179,7 +176,7 @@ Let's trace both counting and drawing at `root = R`, `s = 3`:
 
    | Profile | Status | Count at budget 2 | Drawn term |
    | :--- | :--- | :---: | :--- |
-   | `(SharedWith(A), SharedWith(B))` | Rejected (`completes_some_match`) | — | — |
+   | `(SharedWith(A), SharedWith(B))` | Rejected (`completes_prev_node`) | — | — |
    | Any of the 5 profiles containing `Novel` | Kept, but `novel[M]` is empty | 0 | — |
    | `(SharedWith(A), SharedWith(A))` | Feasible | 1 | `Add(a, a)` |
    | `(SharedWith(B), SharedWith(A))` | Feasible | 1 | `Add(b, a)` |
@@ -187,7 +184,7 @@ Let's trace both counting and drawing at `root = R`, `s = 3`:
 
    Under `Policy::Count`, frontier drawing draws uniformly without replacement
    from `{Add(a, a), Add(b, a), Add(b, b)}` and can never produce `Add(a, b)`.
-   *(Verified by `sampling::draw::frontier::tests::independent_frontier_draw_union_diagonal`.)*
+   *(Verified by `sampling::draw::frontier::tests::frontier_exhaustive_draw_both_policies_and_stable_order`.)*
 
 ---
 
@@ -219,9 +216,9 @@ We prove two properties jointly by induction on size $s$:
   - No child slot could have been `Novel` (IH (Novel) would give
     $\text{prev.lookup}(t_i) = \text{None}$).
   - So every slot must be `SharedWith(pc_i)`, and IH (Shared) forces $pc_i = q_i$.
-  - Because $t$ fits the root budgets, `enumerate_matches` is complete and
-    recorded `{ prev_class: P, prev_children: [q_1, ..., q_k] }`.
-  - Therefore `completes_some_match` would have rejected this profile —
+  - Because $t$ is extractable in `curr` within $s^*$, the live `prev` e-node
+    `(idx, [q_1, ..., q_k])` was materialized in `prev_nodes[P]` and $P \in \text{cover}[c]$.
+  - Therefore `completes_prev_node` would have rejected this profile —
     contradiction.
 
 **No double-counting:** Because $\text{prev.lookup}(t_i)$ is unique for each
@@ -236,13 +233,9 @@ pre-order path in `SampledTrie`.
 ## 5. Public API
 
 ```rust
-// Grow budgets geometrically from `min(root)` until at least `min_extractable`
-// novel terms are available, then prune tables to `max_size`.
-let (max_size, package) = FrontierPackage::build(
-    &result,
-    search_step,
-    min_extractable,
-)?;
+// Step incrementally from `min(root)` via `ctx(c)` until at least
+// `min_extractable` novel terms are available.
+let (max_size, package) = FrontierPackage::build(&result, min_extractable)?;
 
 // Draw `count` distinct novel terms under `Policy::Count`, `Uniform`, or `Smallest`.
 let terms = package.draw_samples(count, policy, seed)?;

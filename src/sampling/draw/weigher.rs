@@ -1,8 +1,8 @@
 use num_bigint::BigUint;
 use rand::{Rng, RngExt};
 
+use super::DrawCursor;
 use crate::cli::Policy;
-use crate::sampling::draw::DrawCursor;
 
 /// One feasible decision candidate with trie edge `key` and local derivation
 /// count `count * rest.unwrap_or(1)`.

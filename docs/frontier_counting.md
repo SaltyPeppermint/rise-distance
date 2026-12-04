@@ -15,20 +15,20 @@ size and finds the smallest size with at least `min_extractable` novel terms.
 are used to draw novel terms directly without rejection.
 
 > **Prerequisite:** Read [Counting terms in an e-graph](egraph_counting.md)
-> first — frontier counting reuses `LayerTable`, `RootBudgets`,
-> `ReachableSummary`, and `search_min_size`.
+> first — frontier counting reuses `LayerTable`, `node_count_with`,
+> `IncrementalScan`, and `search_min_size`.
 >
 > **Where the code lives:**
 > - [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) —
->   `NovelTermCount`, `NovelScan`, `NodeMatch`, `enumerate_matches`
+>   `NovelTermCount`, `NovelScan`, `PrevNode`, `classify_reachable`, `GroupedPrevRaw`
 > - [`src/previous.rs`](../src/previous.rs) — `PrevId`, `PrevSnapshot`,
->   `PrevIndex`, `PreviousLookup` (compact boundary snapshots to index `prev`)
+>   `RollingSnapshots`, `Boundary`
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
 >   `FrontierPackage::build`
 
 ---
 
-## 1. The core insight: partition by `prev` e-class
+## 1. The core insight: `prev`-class refinement
 
 Why can't we just mark e-nodes added after `prev` as "new" and require at least
 one new e-node?
@@ -38,31 +38,32 @@ For example, if `prev` has `Add(a, b)` and `curr` unions `a` with `b`, then
 `Add(a, a)`, `Add(b, a)`, and `Add(b, b)` are all brand-new terms even though
 zero new e-nodes were created!
 
-Instead, frontier counting relies on one fundamental property of rebuilt
+Instead, frontier counting relies on two fundamental properties of rebuilt
 e-graphs:
 
-> **In any rebuilt e-graph `prev`, every concrete term `t` belongs to at most
-> one canonical e-class:** `prev.lookup(t)` returns `Some(pc)` for at most one
-> `prev` class `pc`, or `None` if `t` does not exist in `prev`.
+1. **Uniqueness in `prev`:** Every concrete term $t$ belongs to at most one
+   canonical `prev` e-class: $\text{prev.lookup}(t)$ returns $\text{Some}(pc)$
+   for at most one $pc$, or $\text{None}$ if $t$ did not exist in `prev`.
+2. **Class refinement:** Because classes are only unioned between `prev` and
+   `curr`, every `prev` class $pc$ is contained in a **unique** `curr` class
+   $c = \text{find}_{\text{curr}}(pc)$.
 
-That means for any canonical class $c$ in `curr`, the non-novel terms of $c$
-partition **cleanly with zero overlap** by which `prev` class $pc$ they land in:
+Therefore $\text{joint}(c, pc, s) = 0$ whenever $c \ne \text{find}_{\text{curr}}(pc)$,
+so `joint` is keyed by `PrevId` alone, and the non-novel terms of $c$ partition
+**cleanly with zero overlap**:
 
 $$
 \begin{aligned}
 \text{whole}(c, s) &= \bigl|\{\, t \text{ of size } s \text{ extractable from } c \,\}\bigr| \\
-\text{joint}(c, pc, s) &= \bigl|\{\, t \text{ of size } s \text{ extractable from } c \mid \text{prev.lookup}(t) = \text{Some}(pc) \,\}\bigr| \\
-\text{non\_novel}(c, s) &= \sum_{pc} \text{joint}(c, pc, s) \\
+\text{joint}(pc, s) &= \bigl|\{\, t \text{ of size } s \text{ extractable from } \text{find}_{\text{curr}}(pc) \mid \text{prev.lookup}(t) = \text{Some}(pc) \,\}\bigr| \\
+\text{non\_novel}(c, s) &= \sum_{\text{find}_{\text{curr}}(pc) = c} \text{joint}(pc, s) \\
 \text{novel}(c, s) &= \text{whole}(c, s) - \text{non\_novel}(c, s)
 \end{aligned}
 $$
 
-Because two different `prev` classes can never contain the same concrete term,
-summing $\text{joint}(c, pc, s)$ over $pc$ **never double-counts**.
-
 ---
 
-## 2. How `prev` is represented (`PrevSnapshot` and `PrevIndex`)
+## 2. How `prev` is represented (`PrevSnapshot`)
 
 Keeping a full clone of `prev` in memory alongside `curr` and the DP tables
 would double peak memory. Instead, during `eqsat::run` (when frontier sampling
@@ -72,210 +73,129 @@ the exact invariant `effective_unions = egraph.nodes().len() - egraph.number_of_
 
 Each `PrevSnapshot` stores an exact-sized `Box<[Id]>` (`4 * raw_node_count`
 bytes, zero `Vec` capacity slack) mapping each raw node ID `0..raw_node_count`
-to its canonical owner `egraph.find(raw_id)` at that boundary.
-
-As soon as `runner.run` finishes, the unused rolling slot is dropped immediately.
-When match enumeration needs to query `prev`, `result.prev_index()` translates
-the first `raw_node_count` entries of `curr.nodes()` through `PrevSnapshot` to
-build a compact hashcons map `PrevIndex` (`L -> PrevId`).
-
-Crucially, `NovelTermCount::build` **drops `PrevIndex` immediately after match
-enumeration finishes**, *before* `whole` and `joint` allocate their DP tables,
-so `prev`'s index and the DP tables never overlap in peak memory.
+to its canonical owner `egraph.find(raw_id)` at that boundary. Because raw
+nodes in `egg` are append-only, `curr.nodes()[..raw_node_count]` are **literally**
+the raw nodes of `prev` — no global hashcons map is ever constructed.
 
 ---
 
-## 3. End-to-end build loop (`NovelTermCount::build`)
+## 3. Coinductive unchanged-class collapse (`classify_reachable`)
 
-Just like whole-graph counting, we don't know the winning size in advance, so
-we grow `try_cap` geometrically from `min(root)`:
+In a typical equality saturation step, much of the subgraph reachable from
+`root` is completely unchanged between `prev` and `curr`. Before running any
+DP, `classify_reachable` computes the coinductive **unchanged set** $U$ of
+reachable canonical `curr` classes where every $c \in U$ satisfies:
 
-```text
-mins     = min_sizes(curr)                   // computed once, reused throughout
-root_min = mins[root]
-summary  = reachable_summary(curr, root)     // exact acyclic max_size + reachable counts
+1. **Single `prev` owner:** exactly one `prev` class $\phi(c)$ maps to $c$
+   (not brand-new, and not merged with another `prev` class), detected by
+   scanning raw nodes `0..prev_raw_count`.
+2. **No new raw nodes:** no raw node at index $\ge \text{prev\_raw\_count}$
+   maps to $c$. Using raw-node indices (rather than node-count cardinality)
+   remains exact even under pruning analyses like `Math::ConstantFold`, where a
+   class can gain a new `Constant` leaf while pruning a non-leaf node.
+3. **Closed under children:** every child of every e-node in $c$ is also in $U$
+   (computed by propagating `changed` upward along reverse edges).
 
-for try_cap in doubling_caps(root_min, summary.max_size, initial_step):
-    try_budgets = RootBudgets::new(curr, root, try_cap, &mins)
+By strong induction on term size $s$ (including on cyclic subgraphs), every
+$c \in U$ satisfies:
+- $\text{novel}(c, s) = 0$,
+- $\text{cover}[c] = \{\phi(c)\}$, and
+- $\text{joint}(\phi(c), s) = \text{whole}(c, s)$.
 
-    // Phase 1: Match budgeted curr e-nodes against prev, then drop prev.
-    prev = make_prev()
-    (matches, all_unchanged) = enumerate_matches(curr, &prev, &try_budgets, summary)
-    drop(prev)
-    if all_unchanged:
-        return Err(0)                        // entire reachable subgraph is identical to prev
-
-    // Phase 2: Step whole and joint LayerTables together, size by size.
-    term_count = 0
-    for s in 1..=try_budgets.limit():
-        whole_count    = whole.step(&try_budgets, s)
-        root_non_novel = step_joint(&try_budgets, s)
-        novel = whole(root, s) - root_non_novel
-        term_count += novel
-
-        if term_count >= min_extractable:
-            // Phase 3: Prune in place to winning size `s` and assemble.
-            drop(try_budgets)
-            final_budgets = RootBudgets::new(curr, root, s, &mins)
-            prune matches whose e-node no longer satisfies `final_budgets.node_fits`
-            final_budgets.prune_histograms(&mut whole, |c| c)
-            final_budgets.prune_histograms(&mut joint, |(c, _)| c)
-            drop(final_budgets)
-            drop(mins)
-            return Ok((s, NovelTermCount::assemble(whole, joint, matches)))
-
-return Err(last_term_count)
-```
-
-Let's walk through each of the three phases in detail.
+This yields three immediate savings:
+- **Early exit:** if `root ∈ U`, `NovelTermCount::build` returns `Err(0)`
+  immediately without running `AstSize` or allocating any DP tables (even on
+  cyclic subgraphs).
+- **Zero duplicate tables for $c \in U$:** unchanged classes compute and store
+  only `whole[c]` — zero `joint` histograms, zero `joint` suffix caches, and
+  zero `prev_nodes`. When a changed parent reads `joint(pc_i, s_i)` for a child
+  $c_i \in U$, it reads `whole[c_i]` directly.
+- **Zero `joint` work for brand-new classes:** classes with no `prev` owner
+  have empty `cover[c]`, so their `novel[c]` is just `whole[c]`.
 
 ---
 
-## 4. Phase 1: Budget-aware match enumeration (`enumerate_matches`)
+## 4. Lazy per-`pc` materialization and pruning-aware liveness
 
-Before we can count `joint(c, pc, s)`, we need to know **which e-nodes in
-`curr` correspond to e-nodes in `prev`**.
+For changed, non-brand-new reachable classes, `GroupedPrevRaw` builds a compact
+CSR index (`offsets` + `Vec<u32>`, ~4 bytes per relevant raw node) grouping
+raw indices `0..prev_raw_count` by `curr.find(raw)`.
 
-An e-node `f(c_1, ..., c_k)` in `curr` class `c` can produce a term in `prev`
-class `pc` if and only if:
-1. Each child `c_i` shares some term with a `prev` class `pc_i`, and
-2. The translated node `f(pc_1, ..., pc_k)` exists in `prev` under class `pc`.
+When a changed class $c$ first activates inside `search_min_size` (at
+$s_c = \min(c)$), `NovelScan::materialize_prev_nodes` reads only $c$'s slice of
+raw nodes and keeps those whose canonical `curr` image is **live** — i.e., still
+present in the sorted `curr[c].nodes` (checked via `binary_search`, allocation-free
+for leaves).
 
-We record each such correspondence as a `NodeMatch`:
+> **Why the liveness filter is required:** Under `Math::ConstantFold`,
+> `Analysis::modify` prunes non-leaf e-nodes when a class folds to a constant.
+> A `prev` e-node whose image was pruned from `curr[c].nodes` can no longer be
+> extracted from `curr`; dropping it keeps `joint <= whole` exact and avoids
+> `BigUint` subtraction underflow.
+
+Each live `prev` e-node is stored per `PrevId` as:
 
 ```rust
-struct NodeMatch {
-    prev_class: PrevId,                     // pc
-    prev_children: SmallVec<[PrevId; 2]>,   // [pc_1, ..., pc_k]
+struct PrevNode {
+    node_idx: usize,                        // index of curr image in curr[c].nodes
+    prev_children: SmallVec<[PrevId; 2]>,   // canonical prev child classes
 }
 ```
 
-### The bottom-up fixpoint
+Sorting and deduplicating each `pc`'s `Vec<PrevNode>` collapses congruent
+`prev` raw nodes (including explanation-mode duplicates) and enables
+$O(\log d)$ binary search during drawing.
 
-`enumerate_matches` maintains:
-- **`cover[c]`**: set of `prev` classes known to share at least one term with
-  `curr` class `c`.
-- **`matches[(c, idx)]`**: list of `NodeMatch` witnesses for e-node `idx` in
-  `curr` class `c`.
+---
 
-Only e-nodes that fit `try_budgets` (`node_fits`) are considered, while lookups
-query the **complete** `prev` index (because a term is non-novel if it existed
-in *any* `prev` class, not just `prev`'s root):
+## 5. Simultaneous incremental `whole` and `joint` stepping
+
+`NovelScan` implements `IncrementalScan` and runs inside
+`search::search_min_size` ([Counting terms in an e-graph](egraph_counting.md)):
 
 ```text
-repeat until no new matches are found:
-    for each fitting e-node (c, idx, node):
-        for each (pc_1, ..., pc_k) in cover[c_1] × ... × cover[c_k]:
-            // Leaves (k = 0) have one empty tuple [].
-            if prev.lookup(node with children [pc_1, ..., pc_k]) == Some(pc):
-                record NodeMatch { prev_class: pc, prev_children: [pc_1, ..., pc_k] }
-                insert pc into cover[c]
+classify_reachable(curr, prev, root)         // compute U; if root ∈ U, return Err(0)
+grouped_raw = GroupedPrevRaw::build(...)     // CSR over changed non-brand-new classes
+
+for L in root_min..=upper:
+    activate classes with L_0(c) <= L        // A* min-heap ordered by ctx(c) + min(c)
+    for c in active_by_ctx (decreasing ctx): // s_c = L - ctx(c)
+        whole_count = whole.step_class_count(c, s_c, &mins)
+        if c ∈ U: continue
+        if s_c == mins[c]: materialize_prev_nodes(c)
+        step joint[pc][s_c] for each pc of c using node_count_with
+            (reading whole[child_c] when child_c ∈ U, else joint[child_pc])
+        if c == root:
+            novel = whole_count - sum_pc joint[pc][L]
+            term_count += novel
+            if term_count >= min_extractable:
+                drop A* heap, active buckets, mins, grouped_raw, suffix caches
+                return Ok((L, NovelTermCount::assemble(...)))
+
+return Err(term_count)
 ```
 
-### Why this finds every non-novel term within `try_budgets`
+Because `search_min_size` stops at the exact winning size $s^*$ with zero cap
+overshoot, no Phase 3 pruning pass is needed.
 
-Take any concrete term `t` of size `<= budget(c)` that is extractable from `c`
-and also exists in `prev`:
-- **Leaves (`size = 1`):** the empty Cartesian product `[]` queries the leaf
-  directly in `prev` on pass 1 and inserts its `prev` class into `cover[c]`.
-- **Internal nodes (`size > 1`):** every child subtree `t_i` is strictly
-  smaller than `t` and fits `budget(c_i)` by root-budget propagation. By
-  induction on term size, each child's `prev` class `pc_i` enters `cover[c_i]`,
-  after which the Cartesian product visits `(pc_1, ..., pc_k)` and discovers
-  the parent match.
+### Assembly (`NovelTermCount::assemble`)
 
-Cycles in `curr` do not break this induction because any finite extracted term
-strictly decreases in size from parent to child, and the fixpoint terminates
-because the set of possible `(curr_node, prev_class, prev_children)` tuples is
-finite.
-
-### Early exit for unchanged subgraphs (`all_unchanged`)
-
-If after the fixpoint:
-- every reachable e-node matched (`matches.len() == summary.nodes`),
-- every reachable class is covered (`cover.len() == summary.classes`), and
-- every reachable class maps to **exactly one** `prev` class
-  (`cover[c].len() == 1` for all `c`),
-
-then the reachable subgraph of `curr` is 1-to-1 isomorphic to a subgraph of
-`prev`. Zero novel terms can exist at *any* size — even if the subgraph is
-cyclic — so `build` exits immediately with `Err(0)`.
+`assemble` builds the drawer-facing tables in place:
+- **`cover[c]`:** populated from keys of non-empty `joint` histograms (for
+  changed classes) plus `phi(c)` for active unchanged classes.
+- **`prev_nodes`:** retained only for `pc`s present in `joint`.
+- **`unchanged_whole`:** moves `whole[c]` for active $c \in U$ out of `whole`
+  with zero copy.
+- **`data` (`novel`):** subtracts `joint[pc][s]` from `whole[c][s]` in place
+  for changed classes and drops zero entries.
 
 ---
 
-## 5. Phase 2: Simultaneous `whole` and `joint` layer stepping
+## 6. Termination bounds
 
-Once `matches` is built, we step two `LayerTable`s together for
-`s = 1..=try_budgets.limit()`:
-
-1. **`whole`** (key `Id`): counts all terms in `curr` at size $s$.
-2. **`joint`** (key `(Id, PrevId)`): counts shared terms at size $s$ using the
-   exact same `LayerTable` kernel over `matches`:
-
-$$
-\text{joint}(c, pc, s) =
-\sum_{\substack{(n, m) \text{ in } c \\ m.\text{prev\_class} = pc}} \;
-\sum_{s_1 + \dots + s_k = s - 1} \;
-\prod_{i=1}^{k} \text{joint}\bigl(c_i,\, m.\text{prev\_children}[i],\, s_i\bigr)
-$$
-
-Each pair $(c, pc)$ inherits $\text{budget}(c)$ from its current class (since
-every joint term of $(c, pc)$ is also a whole term of $c$). Just like `whole`,
-every child size is strictly $< s$, so `step_joint` handles cyclic e-graphs in
-a single pass per layer with **no fixpoint**.
-
-At the end of layer $s$, `step_joint` returns
-$\text{root\_non\_novel} = \sum_{pc} \text{joint}(\text{root}, pc, s)$,
-and we immediately know the exact novel count at `root`:
-
-$$
-\text{novel}(\text{root}, s) = \text{whole}(\text{root}, s) - \sum_{pc} \text{joint}(\text{root}, pc, s)
-$$
-
-As soon as the cumulative novel count reaches `min_extractable`, we stop —
-we never compute layers beyond the winning size `s`.
-
----
-
-## 6. Phase 3: Final-size pruning and assembly
-
-Because the winning size `s` can be smaller than `try_cap`, `matches`, `whole`,
-and `joint` may contain classes, nodes, or histogram entries that are
-unreachable at size `s`.
-
-Before returning, `search_min_size` computes
-`final_budgets = RootBudgets::new(curr, root, s, &mins)` and tightens everything
-in place (no second DP pass):
-
-1. `NovelScan::prune` drops any match whose class is outside `final_budgets` or
-   whose e-node no longer satisfies `node_fits`.
-2. `final_budgets.prune_histograms` drops out-of-budget classes and entries
-   `> budget(c)` from both `whole` and `joint`.
-3. `NovelTermCount::assemble` builds the final drawer-facing tables:
-   - `cover[c]`: derived directly from the keys of nonempty `joint` histograms
-     (so `cover[c]` only lists `prev` classes that actually have a shared term
-     within `final_budgets`).
-   - `novel[c]`: computed in place by subtracting `joint[(c, pc)][s]` from
-     `whole[c][s]` and dropping zero entries.
-
----
-
-## 7. Memory behavior and termination bounds
-
-Understanding how `search_step` (`initial_step`) affects memory helps explain
-why geometric cap doubling exists:
-
-Raising `try_cap` increases memory in three places simultaneously:
-1. More classes enter `RootBudgets`.
-2. Every layer `s` stays active for more classes (`s <= budget(c)`), making
-   histograms (and arity ≥ 3 suffix caches) denser at *every* layer.
-3. `enumerate_matches` runs at `try_cap` before the scan knows the winning size.
-
-Geometric doubling keeps `try_cap` within roughly `2x` of the needed headroom
-above `min(root)` when novel terms exist at small sizes. When fewer than
-`min_extractable` novel terms exist:
-- **Acyclic subgraphs** stop at `summary.max_size` and return `Err(found)`.
-- **Unchanged cyclic subgraphs** stop as soon as `try_budgets` covers every
-  reachable e-node (`all_unchanged`) and return `Err(0)`.
-- **Changed cyclic subgraphs with insufficient novel terms** are bounded
+- **Unchanged roots (`root ∈ U`):** exit immediately with `Err(0)` before any
+  DP allocation, even on cyclic subgraphs.
+- **Acyclic changed roots:** stop at `reachable_max_size` and return
+  `Err(found)`.
+- **Changed cyclic subgraphs with insufficient novel terms:** bounded
   externally by the driver's wall-clock timeout and cgroup RSS cap.

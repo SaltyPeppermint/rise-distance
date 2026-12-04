@@ -15,7 +15,7 @@ impl TrieNodeId {
 pub struct DrawCursor<'a> {
     sampled: &'a mut SampledTrie,
     node: TrieNodeId,
-    pub(crate) rng: &'a mut ChaCha8Rng,
+    pub(super) rng: &'a mut ChaCha8Rng,
 }
 
 impl<'a> DrawCursor<'a> {
@@ -34,7 +34,7 @@ impl<'a> DrawCursor<'a> {
             .flatten()
     }
 
-    pub(crate) fn used(&self, key: usize) -> u64 {
+    pub(super) fn used(&self, key: usize) -> u64 {
         self.sampled.used(self.node, key)
     }
 

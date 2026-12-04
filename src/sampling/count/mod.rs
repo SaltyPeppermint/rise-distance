@@ -1,17 +1,19 @@
 //! Size-layered term counting.
 //!
 //! Because an e-node costs one, counts at a size depend only on smaller sizes,
-//! handling cyclic e-graphs without a fixpoint. Root budgets restrict counting
-//! to states usable below the requested size limit.
+//! handling cyclic e-graphs without a fixpoint. Incremental stepping via
+//! shortest-path context cost `ctx(c)` activates classes lazily and computes
+//! only the sizes reachable below the exact winning root size.
 //! See `docs/egraph_counting.md`.
 
-mod budgets;
 pub(super) mod novel;
+mod search;
 pub(super) mod whole;
 
 use std::hash::Hash;
 
 use num_bigint::BigUint;
+use smallvec::SmallVec;
 
 use crate::sampling;
 use crate::utils::HashMap;
@@ -19,10 +21,10 @@ use crate::utils::HashMap;
 /// Size-layered histograms plus a sparse suffix convolution cache populated
 /// only for nodes with arity >= 3.
 ///
-/// For an `n`-ary node (`n >= 3`), `suffix[node_key]` stores suffix positions
-/// `1..n - 1` (`n - 2` tables), extended by one total per layer. Nodes of
-/// arity <= 2 need no suffix tables, so `suffix` stays empty for binary-or-less
-/// languages.
+/// For an `m`-ary node (`m >= 3`), `suffix[node_key]` stores suffix positions
+/// `1..m - 1` (`m - 2` tables), extended by one tightened total per step.
+/// Nodes of arity <= 2 need no suffix tables, so `suffix` stays empty for
+/// binary-or-less languages.
 pub(super) struct LayerTable<K, N> {
     pub(super) data: HashMap<K, HashMap<usize, BigUint>>,
     pub(super) suffix: HashMap<N, Vec<HashMap<usize, BigUint>>>,
@@ -46,53 +48,80 @@ impl<K: Eq + Hash, N: Eq + Hash> LayerTable<K, N> {
     /// Number of ways `children` can sum to `total`, or `None` if zero,
     /// extending the sparse suffix cache when `children.len() >= 3`.
     ///
-    /// Subterm sizes are >= 1, so every part of `total` is <= `total` and
-    /// already finalized in `self.data` (and strictly below `total` in any
-    /// later suffix table). Because `self.suffix` is extended incrementally in
-    /// place for arity >= 3, callers must invoke `node_count` at every
-    /// consecutive `total` (`2, 3, ...`) in ascending order without gaps for
-    /// each active `node_key`.
-    pub(super) fn node_count(
+    /// See [`node_count_with`] for preconditions and tightened suffix targets.
+    pub(super) fn node_count<M>(
         &mut self,
         node_key: N,
         children: &[K],
         total: usize,
-    ) -> Option<BigUint> {
+        child_min: M,
+    ) -> Option<BigUint>
+    where
+        M: FnMut(&K) -> usize,
+    {
         let data = &self.data;
-        let suffix = &mut self.suffix;
-        sampling::convolve_slice_at(
+        node_count_with(
+            &mut self.suffix,
+            node_key,
             children,
             total,
             |k| data.get(k),
-            |first, middle, last| {
-                // Every stored suffix covers at least two children, so no entry
-                // can be non-zero for `total < 2`.
-                if total < 2 {
-                    return None;
-                }
-                let tables = suffix
-                    .entry(node_key)
-                    .or_insert_with(|| vec![HashMap::default(); middle.len()]);
-                // `tables[j]` is suffix position `j + 1` (children `j + 1..n`).
-                for j in (0..tables.len()).rev() {
-                    let Some(child_hist) = data.get(&middle[j]) else {
-                        continue;
-                    };
-                    let (head, tail) = tables.split_at_mut(j + 1);
-                    let Some(rest) = tail.first().or_else(|| data.get(last)) else {
-                        continue;
-                    };
-                    let c = sampling::convolve_entry(child_hist, rest, total);
-                    if c != BigUint::ZERO {
-                        head[j].insert(total, c);
-                    }
-                }
-                Some(sampling::convolve_entry(
-                    data.get(first)?,
-                    &tables[0],
-                    total,
-                ))
-            },
+            child_min,
         )
     }
+}
+
+/// Number of ways `children` can sum to `total` using `hist_of`, or `None` if
+/// zero, extending `suffix` when `children.len() >= 3`.
+///
+/// For an `m`-ary node (`m >= 3`), suffix table `j` (`0 <= j < m - 2`,
+/// covering children `j + 1..m`) is evaluated at the tightened target
+/// `t_j = total - sum_{r=0..=j} child_min(children[r])`, avoiding oversized
+/// suffix entries above what the prefix can ever query.
+///
+/// Precondition: the node fits `total` (`sum_r child_min(children[r]) <= total`)
+/// and callers invoke `node_count_with` at consecutive `total`s starting from
+/// `sum_r child_min(children[r])` in ascending order without gaps.
+pub(super) fn node_count_with<'a, K, N, F, M>(
+    suffix: &mut HashMap<N, Vec<HashMap<usize, BigUint>>>,
+    node_key: N,
+    children: &[K],
+    total: usize,
+    hist_of: F,
+    mut child_min: M,
+) -> Option<BigUint>
+where
+    N: Eq + Hash,
+    F: Fn(&K) -> Option<&'a HashMap<usize, BigUint>>,
+    M: FnMut(&K) -> usize,
+{
+    sampling::convolve_slice_at(children, total, &hist_of, |first, middle, last| {
+        let mut prefix_mins = SmallVec::<[usize; 4]>::with_capacity(middle.len());
+        let mut acc = child_min(first);
+        for m in middle {
+            prefix_mins.push(acc);
+            acc += child_min(m);
+        }
+
+        let tables = suffix
+            .entry(node_key)
+            .or_insert_with(|| vec![HashMap::default(); middle.len()]);
+        // `tables[j]` is suffix position `j + 1` (children `j + 1..m`).
+        for j in (0..tables.len()).rev() {
+            let target = total - prefix_mins[j];
+            debug_assert!(target >= 2);
+            let Some(child_hist) = hist_of(&middle[j]) else {
+                continue;
+            };
+            let (head, tail) = tables.split_at_mut(j + 1);
+            let Some(rest) = tail.first().or_else(|| hist_of(last)) else {
+                continue;
+            };
+            let c = sampling::convolve_entry(child_hist, rest, target);
+            if c != BigUint::ZERO {
+                head[j].insert(target, c);
+            }
+        }
+        Some(sampling::convolve_entry(hist_of(first)?, &tables[0], total))
+    })
 }

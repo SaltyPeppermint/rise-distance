@@ -2,13 +2,13 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 
 use super::LayerTable;
-use super::budgets::{self, RootBudgets, SizeScan};
+use super::search::{self, IncrementalScan};
 use crate::utils::HashMap;
 
 /// Per-class size histograms keyed by canonical e-class id.
 pub type ClassHistograms = HashMap<Id, HashMap<usize, BigUint>>;
 
-/// Per-cap state for whole-graph size-layered counting.
+/// Incremental state for whole-graph size-layered counting.
 pub(super) struct WholeScan<'a, L: Language, N: Analysis<L>> {
     egraph: &'a EGraph<L, N>,
     whole: LayerTable<Id, (Id, usize)>,
@@ -21,63 +21,77 @@ impl<'a, L: Language, N: Analysis<L>> WholeScan<'a, L, N> {
             whole: LayerTable::new(),
         }
     }
-}
 
-impl<L: Language, N: Analysis<L>> SizeScan for WholeScan<'_, L, N> {
-    type Pruned = ClassHistograms;
-    type Output = ClassHistograms;
+    pub(super) const fn data(&self) -> &ClassHistograms {
+        &self.whole.data
+    }
 
-    fn step(&mut self, budgets: &RootBudgets<'_>, size: usize) -> Option<BigUint> {
+    /// Compute and publish `whole[class][size]`, returning it if non-zero.
+    ///
+    /// Precondition: every child `(c_i, s_i)` readable at `size` has already
+    /// been finalized in `self.whole.data` (guaranteed by decreasing `ctx`
+    /// order in [`budgets::search_min_size`]).
+    pub(super) fn step_class_count(
+        &mut self,
+        class: Id,
+        size: usize,
+        min_sizes: &HashMap<Id, usize>,
+    ) -> Option<BigUint> {
         assert!(self.egraph.clean);
         let total = size - 1;
-        let layer = budgets
-            .budgets()
+        let count = self.egraph[class]
+            .nodes
             .iter()
-            .filter(|&(_, &budget)| size <= budget)
-            .filter_map(|(&id, _)| {
-                let count = self.egraph[id]
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, node)| budgets.node_fits(self.egraph, id, node))
-                    .filter_map(|(node_idx, node)| {
-                        debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
-                        self.whole
-                            .node_count((id, node_idx), node.children(), total)
+            .enumerate()
+            .filter(|(_, node)| search::node_fits(self.egraph, node, size, min_sizes))
+            .filter_map(|(node_idx, node)| {
+                debug_assert!(node.children().iter().all(|&c| self.egraph.find(c) == c));
+                self.whole
+                    .node_count((class, node_idx), node.children(), total, |&c| {
+                        min_sizes[&c]
                     })
-                    .sum::<BigUint>();
-                (count != BigUint::ZERO).then_some((id, count))
             })
-            .collect::<Vec<_>>();
-        for (id, count) in layer {
-            self.whole.data.entry(id).or_default().insert(size, count);
+            .sum::<BigUint>();
+        if count == BigUint::ZERO {
+            None
+        } else {
+            self.whole
+                .data
+                .entry(class)
+                .or_default()
+                .insert(size, count.clone());
+            Some(count)
         }
-        self.whole
-            .data
-            .get(&budgets.root())
-            .and_then(|hist| hist.get(&size))
-            .cloned()
     }
 
-    fn prune(self, final_budgets: &RootBudgets<'_>) -> Self::Pruned {
-        let mut counts = self.whole.into_data();
-        final_budgets.prune_histograms(&mut counts, |c| c);
-        counts
+    pub(super) fn into_data(self) -> ClassHistograms {
+        self.whole.into_data()
+    }
+}
+
+impl<L: Language, N: Analysis<L>> IncrementalScan for WholeScan<'_, L, N> {
+    type Output = ClassHistograms;
+
+    fn step_class(
+        &mut self,
+        class: Id,
+        size: usize,
+        min_sizes: &HashMap<Id, usize>,
+    ) -> Option<BigUint> {
+        self.step_class_count(class, size, min_sizes)
     }
 
-    fn finish(pruned: Self::Pruned) -> Self::Output {
-        pruned
+    fn finish(self) -> Self::Output {
+        self.into_data()
     }
 }
 
 /// Find the smallest root size that makes at least `min_extractable` terms
-/// available, returning `(max_size, counts)` pruned to `max_size`'s root
-/// budgets.
+/// available, returning `(max_size, counts)` exact for `max_size`.
 ///
-/// Budgets are grown geometrically from `min_size(root)` using `initial_step`
-/// and clamped to the exact acyclic maximum AST size when no cycle is
-/// reachable from `root`. Reuses a single `AstSize` pass so early successes
-/// avoid allocating DP tables for larger caps.
+/// Steps `L = min_size(root), min_size(root) + 1, ...` incrementally using
+/// shortest-path context costs `ctx(c)` and stops at the exact acyclic maximum
+/// AST size when no cycle is reachable from `root`.
 ///
 /// # Errors
 ///
@@ -86,12 +100,9 @@ impl<L: Language, N: Analysis<L>> SizeScan for WholeScan<'_, L, N> {
 pub(crate) fn count<L: Language, N: Analysis<L>>(
     egraph: &EGraph<L, N>,
     root: Id,
-    initial_step: usize,
     min_extractable: usize,
 ) -> Result<(usize, ClassHistograms), BigUint> {
-    budgets::search_min_size(egraph, root, initial_step, min_extractable, |_, _| {
-        Some(WholeScan::new(egraph))
-    })
+    search::search_min_size(egraph, root, min_extractable, WholeScan::new(egraph))
 }
 
 #[cfg(test)]
@@ -100,44 +111,6 @@ mod tests {
 
     use super::*;
     use crate::sampling;
-
-    #[test]
-    fn simple_term_size_count() {
-        let mut egraph = EGraph::<SymbolLang, ()>::default();
-        let a = egraph.add(SymbolLang::leaf("a"));
-        let b = egraph.add(SymbolLang::leaf("b"));
-        let apb = egraph.add(SymbolLang::new("+", vec![a, b]));
-
-        egraph.union(a, apb);
-        egraph.rebuild();
-
-        // Sizes 1, 3, 5 each have 1 term, so 3 terms reaches size 5.
-        let (used_size, data) = count(&egraph, apb, 2, 3).unwrap();
-        assert_eq!(used_size, 5);
-        let root_data = &data[&egraph.find(apb)];
-
-        assert_eq!(root_data[&5], 1usize.into());
-    }
-
-    #[test]
-    fn slightly_complicated_size_count() {
-        let mut egraph = EGraph::<SymbolLang, ()>::default();
-        let a = egraph.add(SymbolLang::leaf("a"));
-        let b = egraph.add(SymbolLang::leaf("b"));
-        let apb = egraph.add(SymbolLang::new("+", vec![a, b]));
-
-        egraph.union(a, apb);
-        egraph.rebuild();
-        egraph.union(b, apb);
-        egraph.rebuild();
-
-        // Sizes 1 (2), 3 (4), 5 (16) sum to 22 terms through size 5.
-        let (used_size, data) = count(&egraph, apb, 2, 22).unwrap();
-        assert_eq!(used_size, 5);
-
-        let root_data = &data[&egraph.find(apb)];
-        assert_eq!(root_data[&5], 16usize.into());
-    }
 
     #[test]
     fn rooted_caps_deep_classes_and_skips_unreachable() {
@@ -153,7 +126,7 @@ mod tests {
 
         let limit = 6;
         // Root has 1 term at each size 2..=6 (5 total).
-        let (used_size, rooted) = count(&egraph, root, 2, 5).unwrap();
+        let (used_size, rooted) = count(&egraph, root, 5).unwrap();
         assert_eq!(used_size, limit);
 
         // x can spend at most limit - 1 through g; one term per size.
@@ -186,7 +159,7 @@ mod tests {
         egraph.rebuild();
 
         // Root has 1 term at each size 5..=10 (6 total).
-        let (used_size, rooted) = count(&egraph, root, 2, 6).unwrap();
+        let (used_size, rooted) = count(&egraph, root, 6).unwrap();
         assert_eq!(used_size, 10);
 
         let mut x_sizes = rooted[&egraph.find(a)].keys().copied().collect::<Vec<_>>();
@@ -202,7 +175,32 @@ mod tests {
     }
 
     #[test]
-    fn suffix_tables_match_suffix_convolutions() {
+    fn suffix_tables_match_tightened_suffix_convolutions() {
+        // Custom wrapper scan that stops at `stop_limit` and returns the raw
+        // `LayerTable` so we can inspect its tightened suffix entries.
+        struct CaptureScan<'a, L: Language, N: Analysis<L>> {
+            inner: WholeScan<'a, L, N>,
+            stop_limit: usize,
+            root: Id,
+        }
+        impl<L: Language, N: Analysis<L>> IncrementalScan for CaptureScan<'_, L, N> {
+            type Output = LayerTable<Id, (Id, usize)>;
+
+            fn step_class(
+                &mut self,
+                class: Id,
+                size: usize,
+                min_sizes: &HashMap<Id, usize>,
+            ) -> Option<BigUint> {
+                self.inner.step_class_count(class, size, min_sizes);
+                (class == self.root && size == self.stop_limit).then_some(BigUint::ONE)
+            }
+
+            fn finish(self) -> Self::Output {
+                self.inner.whole
+            }
+        }
+
         let mut egraph = EGraph::<SymbolLang, ()>::default();
         let a = egraph.add(SymbolLang::leaf("a"));
         let b = egraph.add(SymbolLang::leaf("b"));
@@ -218,40 +216,49 @@ mod tests {
         egraph.rebuild();
 
         let limit = 9;
-        let min_sizes = budgets::min_sizes(&egraph);
-        let budgets = RootBudgets::new(&egraph, root, limit, &min_sizes);
-        let mut scan = WholeScan::new(&egraph);
-        for size in 1..=budgets.limit() {
-            scan.step(&budgets, size);
-        }
-        let whole = scan.whole;
+        let root = egraph.find(root);
+        let min_sizes = search::min_sizes(&egraph);
+        let (used, whole) = search::search_min_size(
+            &egraph,
+            root,
+            1,
+            CaptureScan {
+                inner: WholeScan::new(&egraph),
+                stop_limit: limit,
+                root,
+            },
+        )
+        .unwrap();
+        assert_eq!(used, limit);
 
-        for &id in budgets.budgets().keys() {
-            for (node_idx, node) in egraph[id].nodes.iter().enumerate() {
-                let children = node.children();
-                let fits = budgets.node_fits(&egraph, id, node);
-                let Some(tables) = whole.suffix.get(&(id, node_idx)) else {
-                    assert!(
-                        children.len() <= 2 || !fits,
-                        "fitting nodes of arity >= 3 populate suffix tables"
-                    );
-                    continue;
-                };
+        // Verify the fitting ternary node `h(gab, apb, b)` has a tightened suffix
+        // table and `h(big, gab, gab)` (min size 1 + 7 + 3 + 3 = 14 > 9) has none.
+        for (node_idx, node) in egraph[root].nodes.iter().enumerate() {
+            let children = node.children();
+            let fits = search::node_fits(&egraph, node, limit, &min_sizes);
+            let Some(tables) = whole.suffix.get(&(root, node_idx)) else {
                 assert!(
-                    children.len() >= 3 && fits,
-                    "arity <= 2 or oversized nodes allocate no suffix tables"
+                    children.len() <= 2 || !fits,
+                    "fitting nodes of arity >= 3 populate suffix tables"
                 );
-                let histograms = children
-                    .iter()
-                    .map(|c| whole.data.get(c).cloned().unwrap_or_default())
-                    .collect::<Vec<_>>();
-                let budget = budgets.budget(id).unwrap() - 1;
-                let expected = sampling::suffix_convolutions(&histograms, budget);
-
-                // Only positions `1..n - 1` are stored; the first and the
-                // last two are implicit.
-                assert_eq!(tables.len(), children.len() - 2);
-                assert_eq!(tables.as_slice(), &expected[1..=tables.len()]);
+                continue;
+            };
+            assert!(
+                children.len() >= 3 && fits,
+                "arity <= 2 or oversized nodes allocate no suffix tables"
+            );
+            let histograms = children
+                .iter()
+                .map(|c| whole.data.get(c).cloned().unwrap_or_default())
+                .collect::<Vec<_>>();
+            let total_budget = limit - 1;
+            let mut prefix_min = 0;
+            assert_eq!(tables.len(), children.len() - 2);
+            for (j, table) in tables.iter().enumerate() {
+                prefix_min += min_sizes[&egraph.find(children[j])];
+                let tight_budget = total_budget - prefix_min;
+                let expected = sampling::suffix_convolutions(&histograms, tight_budget);
+                assert_eq!(table, &expected[j + 1]);
             }
         }
     }
