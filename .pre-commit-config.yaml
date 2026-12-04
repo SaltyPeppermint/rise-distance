@@ -1,42 +1,15 @@
 repos:
+  - repo: builtin
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
   - repo: local
     hooks:
-      # General hygiene
-      - id: check-added-large-files
-        name: check for added large files
-        entry: uv run --no-sync check-added-large-files
-        language: system
-
-      - id: check-merge-conflict
-        name: check for merge conflicts
-        entry: uv run --no-sync check-merge-conflict
-        language: system
-        types: [text]
-
-      - id: check-toml
-        name: check toml
-        entry: uv run --no-sync check-toml
-        language: system
-        types: [toml]
-
-      - id: check-yaml
-        name: check yaml
-        entry: uv run --no-sync check-yaml
-        language: system
-        types: [yaml]
-
-      - id: end-of-file-fixer
-        name: fix end of files
-        entry: uv run --no-sync end-of-file-fixer
-        language: system
-        types: [text]
-
-      - id: trailing-whitespace
-        name: trim trailing whitespace
-        entry: uv run --no-sync trailing-whitespace-fixer
-        language: system
-        types: [text]
-
       # Python & Notebooks
       - id: nbstripout
         name: nbstripout

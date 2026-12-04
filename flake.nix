@@ -75,6 +75,7 @@
             samply
             typst
             typstyle
+            prek
             nil
             nixd
             nixfmt
