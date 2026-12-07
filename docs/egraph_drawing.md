@@ -17,14 +17,14 @@ and frontier sampling:
 
 > **Where the code lives:**
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — `Package`,
->   `GraphDrawer`, `CountTable`, `SamplePackage` trait,
->   `draw_node`
+>   `GraphDrawer`, `DrawSession` (bundling `Weigher`, `DrawCursor`, and
+>   `GuideBuilder`, with `draw_node`), `CountTable`, `SamplePackage` trait
 > - [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) —
 >   `WholePackage` (`Package<'a, L, N, ClassHistograms>`) and `WholeContext`
-> - [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs) — `Choice` and
->   `Weigher` (`Count` / `Uniform`)
-> - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
->   and `DrawCursor`
+> - [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs) — `Weigher`
+>   (`Count` / `Uniform`), `Choice`, and `StreamVisitor`
+> - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — path-compressed
+>   `SampledTrie` and `DrawCursor`
 
 ---
 
@@ -50,11 +50,14 @@ each bucket for deterministic output ordering.
 
 To draw one term of exact size `s` from canonical e-class `c` (`WholeContext::construct`):
 
-1. **Enumerate feasible e-nodes:** for each e-node `n` in `c`, compute how many
-   size-`s` terms it can produce by convolving its children's histograms at
-   `child_budget = s - 1` (`convolve_at`). Drop any e-node with count `0`.
-2. **Pick one e-node** using `Weigher`.
-3. **Split `child_budget = s - 1` among the children (`draw_node`):**
+1. **Stream & pick one feasible e-node (`session.pick_streaming`):** for each
+   e-node `n` in `c`, compute how many size-`s` terms it can produce by
+   convolving its children's histograms at `child_budget = s - 1`
+   (`convolve_at`), skipping zero-count nodes, and feed `(node_idx, count, hists)`
+   directly into `Weigher::pick_streaming` (`O(1)` peak memory, no `Vec` of
+   candidate branches held across recursion).
+2. **Step the trie (`session.step(pick_idx)`).**
+3. **Split `child_budget = s - 1` among the children (`DrawSession::draw_node`):**
    - For a **leaf** (arity 0): nothing to split.
    - For a **unary** node (arity 1): the single child gets `s - 1`.
    - For **arity `k >= 2`**: build right-to-left suffix convolutions
@@ -78,9 +81,14 @@ terminates** even on cyclic e-graphs.
 
 ## 3. Selection policies (`Weigher`)
 
-At every decision point (picking a branch or picking a child size), the drawer
-hands `Weigher` a list of **already-valid** `Choice`s, each carrying its local
-completion count.
+At every decision point, the drawer either passes a small slice of already-valid
+`Choice`s to `Weigher::pick` (child-size splits in `draw_node`) or streams
+candidates in $O(1)$ memory via `Weigher::pick_streaming` + `StreamVisitor`
+(branch selection in `WholeContext` and `FrontierContext`). `pick_streaming`
+runs two statically dispatched passes (Pass 1 counts feasible choices or sums
+remaining `BigUint` weights and draws from the RNG; Pass 2 stops immediately at
+the winning candidate), yielding the exact same distribution and RNG consumption
+as `Weigher::pick` without materializing a `Vec` of branches.
 
 | Policy | `Weigher` mode | Weight of each remaining choice | Resulting distribution |
 | :--- | :--- | :--- | :--- |
@@ -169,17 +177,29 @@ terms.
      `b3`.
    - If Draw 2 picks `a2` instead, `a2` is a brand-new trie edge!
 
-### The off-trie fast path
+### Path compression and the off-trie fast path
 
-As soon as `cursor` steps onto a **fresh** trie node (one with no recorded
-children yet), no previous draw has ever taken this prefix. That means **every**
-descendant choice has `used == 0`!
+As soon as `cursor` steps onto a **brand-new** edge (one with no prior visits),
+no previous draw has ever taken this prefix — so **every** descendant choice has
+`used == 0`!
 
-`cursor.active_rest(rest_total)` detects this (`!sampled.has_children(node)`)
-and returns `None`. For the rest of that draw:
-- `Weigher` skips `BigUint` capacity multiplications and trie lookups entirely,
-- `cursor.step(key)` still records the new path in the trie so future draws
-  avoid it.
+Rather than allocating one `TrieNode` per remaining step down to the leaves
+(which would otherwise allocate millions of unbranched `drawn == 1` nodes for
+large terms), `SampledTrie` path-compresses unvisited subtrees:
 
-In practice, once a draw diverges from earlier draws, it runs at full
-unconstrained speed while still guaranteeing zero duplicates.
+1. Stepping onto a new edge allocates a single leaf node with
+   `TrieChildren::Tail { start, len: 0 }` and switches `DrawCursor` into
+   `CursorState::RecordingTail { leaf, start, len }`.
+2. While in `RecordingTail`, `cursor.active_rest(rest_total)` returns `None`
+   (`Weigher` skips `BigUint` capacity multiplications and trie lookups
+   entirely), and each `cursor.step(key)` appends `key` (`u32`, 4 bytes) to a
+   flat `tail_keys: Vec<u32>` arena — allocating **zero** additional
+   `TrieNode`s.
+3. **Lazy split on collision:** if a later draw enters a `Tail` node, `used()`
+   checks `tail_keys[start]` directly in $O(1)$, and `step_node` peels off only
+   the first key (`Tail` → `One` or `Many`), keeping the remaining suffix
+   compressed.
+
+This preserves bit-for-bit identical without-replacement behavior for both
+`Count` and `Uniform` while cutting `SampledTrie` memory by ~20–25× on large
+terms.

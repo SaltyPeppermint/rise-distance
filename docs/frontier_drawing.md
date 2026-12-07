@@ -17,17 +17,21 @@ Now `FrontierContext` (driven via `GraphDrawer` / `CountTable` on
 4. **Terminating** even on cyclic e-graphs.
 
 It achieves this by plugging a **two-state tree automaton** into the exact same
-`draw_node`, `Weigher`, and `SampledTrie` machinery from
+`DrawSession::draw_node`, `Weigher::pick_streaming`, and path-compressed
+`SampledTrie` machinery from
 [Drawing terms from an e-graph](egraph_drawing.md).
 
 > **Where the code lives:**
 > - [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) —
 >   `FrontierPackage` (`Package<'a, L, N, NovelTermCount>`), `FrontierContext`,
->   `State`, `Branch`
+>   `State`, `Branch`, `advance_odometer`
 > - [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs) — shared
->   `Package`, `GraphDrawer`, `CountTable`, `SamplePackage`, `draw_node`
+>   `Package`, `GraphDrawer`, `DrawSession` (with `draw_node`), `CountTable`,
+>   `SamplePackage`
 > - [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs) — `Weigher`
-> - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — `SampledTrie`
+>   and `StreamVisitor`
+> - [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) — path-compressed
+>   `SampledTrie` and `DrawCursor`
 
 ---
 
@@ -87,62 +91,69 @@ Suppose `prev` contains `F(A, B)` but *not* `F(B, B)`. At an e-node
 
 ---
 
-## 2. Enumerating feasible branches
+## 2. Streaming feasible branches
 
-At `(c, s, state)`, `FrontierContext::branches` produces all feasible `Branch`
-options — each carrying a `node_idx`, a `child_states` profile, the child
-histograms, and the exact count `convolve_at(child_hists, s - 1) > 0`.
+At `(c, s, state)`, `FrontierContext::construct` streams feasible `Branch`
+options directly into `session.pick_streaming` (`Weigher::pick_streaming` +
+`StreamVisitor`) without allocating a `Vec<Branch>` or holding candidate lists
+across recursion. Each yielded branch carries a `node_idx`, a `child_states`
+profile, the child histograms, and the exact count
+`convolve_at(child_hists, s - 1) > 0`.
 
-### Case A: `State::SharedWith(pc)` (`shared_branches` / `WholeContext` delegation)
+### Case A: `State::SharedWith(pc)` (`visit_shared_branches` / `WholeContext` delegation)
 
 - **Unchanged class (`c ∈ U`):** every e-node in `curr[c]` and every descendant
   is unchanged, so `FrontierContext::construct` delegates directly to
   `WholeContext` backed by `unchanged_whole`.
 - **Changed class (`c ∉ U`):** we must build a term that lands in `prev` class
-  `pc`. `shared_branches` iterates `prev_nodes[pc]` directly and forces every
-  child `i` into `State::SharedWith(pn.prev_children[i])`:
+  `pc`. `visit_shared_branches` iterates `prev_nodes[pc]` directly and forces
+  every child `i` into `State::SharedWith(pn.prev_children[i])`:
 
 ```text
 for each pn in prev_nodes[pc]:
-    child_states = [SharedWith(pc_i) for pc_i in pn.prev_children]
-    child_hists  = [joint_histogram(c_i, pc_i) for each child]
+    child_hists = [joint_histogram(c_i, pc_i) for each child]
     if convolve_at(child_hists, s - 1) > 0:
-        emit Branch(pn.node_idx, child_states, count, child_hists)
+        if visitor.visit(branch_idx, count, Branch(pn.node_idx, child_states, child_hists)):
+            return
 ```
 
-### Case B: `State::Novel` (`novel_branches`)
+### Case B: `State::Novel` (`visit_novel_branches`)
 
-For each e-node `idx` in `c`, every child slot `i` can take any state in:
+For each e-node `idx` in `c`, we first pre-resolve existing histograms per child
+slot (pruning any state with an empty histogram and skipping the entire e-node
+if any slot is empty):
 
 ```text
-slot_options[i] = [Novel] ++ [SharedWith(pc) for pc in cover[c_i]]
+slot_options[i] = [(Novel, novel[c_i])] ++ [(SharedWith(pc), joint[c_i, pc]) for pc in cover[c_i]]
 ```
 
-We iterate over the Cartesian product of `slot_options` (each tuple is an
-**agreement profile**) and reject any all-`SharedWith` profile that matches a
-live `PrevNode` in any `pc ∈ cover[c]` (checked via binary search in
-`prev_nodes[pc]`):
+We then walk combinations in lexicographic order using a zero-allocation
+in-place odometer (`advance_odometer`), rejecting any all-`SharedWith` profile
+that matches a live `PrevNode` in any `pc ∈ cover[c]` (checked via binary search
+in `prev_nodes[pc]`):
 
 ```text
 for each (idx, node) in curr[c].nodes:
-    for each profile in cartesian_product(slot_options):
-        if completes_prev_node(c, idx, profile):
+    pre-resolve non-empty slot_options[0..arity] (or skip node)
+    for each (child_states, child_hists) via advance_odometer(slot_options):
+        if completes_prev_node(c, idx, child_states):
             continue
-        child_hists = [histogram(c_i, profile[i]) for each child]
         if convolve_at(child_hists, s - 1) > 0:
-            emit Branch(idx, profile, count, child_hists)
+            if visitor.visit(branch_idx, count, Branch(idx, child_states, child_hists)):
+                return
 ```
 
 ### Plugging into shared drawing
 
-Once `branches` returns the feasible list, everything else is identical to
-whole-graph drawing ([Drawing terms from an e-graph](egraph_drawing.md)):
+`session.pick_streaming` returns the single winning `(branch_idx, branch)`, and
+everything else is identical to whole-graph drawing
+([Drawing terms from an e-graph](egraph_drawing.md)):
 
-1. `Weigher` picks a `Branch` (using `Count` or `Uniform` weights minus
-   `cursor.used(...)`).
-2. `cursor.step(branch_idx)` advances the `SampledTrie`.
-3. `draw_node` splits `s - 1` among the children, calls
-   `construct(child_id, child_size, branch.child_states[i], child_rest, cursor)`.
+1. `session.pick_streaming` selects one `Branch` in two $O(1)$-memory passes
+   (preserving exact `Count` and `Uniform` distributions and RNG draws).
+2. `session.step(branch_idx)` advances the path-compressed `SampledTrie`.
+3. `session.draw_node` splits `s - 1` among the children and calls
+   `construct(child_id, child_size, branch.child_states[i], child_rest, session)`.
 
 `Weigher` and `SampledTrie` never need to know anything about novelty — they
 only ever see valid frontier branches and valid size splits.
@@ -198,16 +209,16 @@ We prove two properties jointly by induction on size $s$:
   size-$s$ term $t$ with $\text{prev.lookup}(t) = \text{None}$.
 
 **Base case ($s = 1$, leaves):**
-- **(Shared):** `shared_branches` picks a leaf $n$ with a match
-  $m.\text{prev\_class} = pc$, meaning $\text{prev.lookup}(n) = \text{Some}(pc)$.
-- **(Novel):** `novel_branches` picks a leaf $n$ whose empty profile `[]`
-  completes no match, meaning $\text{prev.lookup}(n) = \text{None}$.
+- **(Shared):** `visit_shared_branches` picks a live `PrevNode` `pn` in
+  `prev_nodes[pc]`, meaning $\text{prev.lookup}(n) = \text{Some}(pc)$.
+- **(Novel):** `visit_novel_branches` picks a leaf $n$ whose empty profile `[]`
+  completes no `PrevNode`, meaning $\text{prev.lookup}(n) = \text{None}$.
 
 **Inductive step ($s > 1$):**
-- **(Shared):** `shared_branches` picks $(n, m)$ with
-  $m.\text{prev\_class} = pc$ and child sizes $s_i < s$ summing to $s - 1$.
+- **(Shared):** `visit_shared_branches` picks a live `PrevNode` `pn` in
+  `prev_nodes[pc]` and child sizes $s_i < s$ summing to $s - 1$.
   By IH (Shared), each child $t_i$ satisfies
-  $\text{prev.lookup}(t_i) = \text{Some}(m.\text{prev\_children}[i])$, so
+  $\text{prev.lookup}(t_i) = \text{Some}(\text{pn.prev\_children}[i])$, so
   $\text{prev.lookup}(n(t_1, \dots, t_k)) = \text{Some}(pc)$.
 - **(Novel):** Suppose for contradiction that $t = n(t_1, \dots, t_k)$ had
   $\text{prev.lookup}(t) = \text{Some}(P)$. Then `prev` contains a node
@@ -223,8 +234,8 @@ We prove two properties jointly by induction on size $s$:
 
 **No double-counting:** Because $\text{prev.lookup}(t_i)$ is unique for each
 child $t_i$, every concrete term $n(t_1, \dots, t_k)$ fits **at most one**
-`(idx, profile)` branch. Thus `novel_branches` partitions all novel terms of
-$(c, s)$ with zero overlap, so
+`(idx, profile)` branch. Thus `visit_novel_branches` partitions all novel terms
+of $(c, s)$ with zero overlap, so
 $\sum_{b} b.\text{count} = \text{novel}(c, s)$ and every term has a unique
 pre-order path in `SampledTrie`.
 
@@ -244,10 +255,12 @@ let terms = package.draw_samples(count, policy, seed)?;
 ### Possible future optimizations
 
 Keeping the boundary between feasibility (`FrontierContext`) and selection
-(`Weigher` / `SampledTrie`) intact makes two optimizations straightforward if
-profiling ever calls for them:
+(`Weigher` / `SampledTrie`) intact makes further optimizations straightforward
+if profiling ever calls for them:
 
-1. **Lazy profile enumeration:** stream agreement profiles instead of
-   materializing the full Cartesian product for high-arity operators.
+1. **Factored `novel_branches` (leftmost-`Novel` decomposition):** if large
+   `|cover|` values ever make odometer *CPU time* (rather than memory, which
+   streaming already keeps $O(1)$) a bottleneck, see
+   [`FRONTIER_OPTIMIZATIONS.md`](../FRONTIER_OPTIMIZATIONS.md).
 2. **Branch / suffix caching:** cache feasible branches or suffix convolutions
    by `(c, s, state)` if large batches spend noticeable time recomputing them.

@@ -36,9 +36,10 @@ Each document builds on the ones before it:
    activates classes lazily and finds the smallest size with enough terms
    without cap overshoot.
 3. **[Drawing terms from an e-graph](egraph_drawing.md)** — How top-down
-   construction (`GraphDrawer`, `draw_node`), pluggable selection policies
-   (`Weigher`: `Count`, `Uniform`, `Smallest`), and `SampledTrie` draw distinct
-   terms without replacement and with zero rejection retries.
+   construction (`GraphDrawer`, `DrawSession::draw_node`), pluggable selection
+   policies (`Weigher`: `Count`, `Uniform`, `Smallest`, with $O(1)$-memory
+   two-pass streaming via `StreamVisitor`), and path-compressed `SampledTrie`
+   draw distinct terms without replacement and with zero rejection retries.
 4. **[Counting novel frontier terms](frontier_counting.md)** — Extending
    e-graph counting with coinductive unchanged-class collapse, `prev`-class
    refinement with pruning-aware liveness filtering, and simultaneous
@@ -58,6 +59,6 @@ Each document builds on the ones before it:
 | Whole-graph counting | `whole::count`, `WholeScan` | [`src/sampling/count/whole.rs`](../src/sampling/count/whole.rs) |
 | Novel frontier counting | `NovelTermCount`, `NovelScan`, `PrevNode`, `classify_reachable` | [`src/sampling/count/novel.rs`](../src/sampling/count/novel.rs) |
 | Previous-boundary snapshots | `PrevId`, `PrevSnapshot`, `RollingSnapshots`, `Boundary` | [`src/previous.rs`](../src/previous.rs) |
-| Shared drawing & policies | `Package`, `GraphDrawer`, `CountTable`, `SamplePackage`, `draw_node`, `Weigher`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
+| Shared drawing & policies | `Package`, `GraphDrawer`, `DrawSession`, `CountTable`, `SamplePackage`, `Weigher`, `StreamVisitor`, `SampledTrie` | [`src/sampling/draw/mod.rs`](../src/sampling/draw/mod.rs), [`src/sampling/draw/weigher.rs`](../src/sampling/draw/weigher.rs), [`src/sampling/draw/trie.rs`](../src/sampling/draw/trie.rs) |
 | Whole-graph drawing | `WholePackage`, `WholeContext` | [`src/sampling/draw/whole.rs`](../src/sampling/draw/whole.rs) |
 | Novel frontier drawing | `FrontierPackage`, `FrontierContext`, `State` | [`src/sampling/draw/frontier.rs`](../src/sampling/draw/frontier.rs) |
