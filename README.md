@@ -1,25 +1,8 @@
 # rise-distance
 
-## Setup
+Exact-size term sampling and guided equality saturation over cyclic e-graphs.
 
-This project uses a patched version of [`egg`](https://github.com/SaltyPeppermint/egg)
-as a Git submodule in `vendor/egg`.
-
-When cloning the project, initialize the submodule at the same time:
-
-```bash
-git clone --recurse-submodules <repository-url>
-cd rise-distance
-```
-
-If the project has already been cloned, initialize the submodule with:
-
-```bash
-git submodule update --init --recursive
-```
-
-Run the same update command after pulling changes that move the submodule to a
-different commit.
+See [`docs/README.md`](docs/README.md) for algorithm documentation and [`typst/main.pdf`](typst/main.pdf) for the slide deck.
 
 ## Running experiments
 
@@ -31,4 +14,4 @@ This builds the Rust bins, generates the benchmarks (if missing), computes the b
 
 ## Data & analysis
 
-See `analysis/README.md`
+See [`analysis/README.md`](analysis/README.md).
