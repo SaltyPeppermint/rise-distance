@@ -2,31 +2,20 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
-use super::weigher::{Choice, Weigher};
-use super::{CountTable, DrawCursor, Package, draw_node};
+use super::{CountTable, DrawSession, Package};
 use crate::eqsat::EqsatResult;
-use crate::origin::GuideBuilder;
 use crate::sampling::count::whole::{self, ClassHistograms};
 use crate::sampling::{self, INLINE_ARITY};
 use crate::utils::HashMap;
 
-pub(super) struct WholeContext<'a, 'b, L: Language, N: Analysis<L>> {
+pub struct WholeContext<'a, 'b, L: Language, N: Analysis<L>> {
     counts: &'a ClassHistograms,
     graph: &'b EGraph<L, N>,
-    weigher: Weigher,
 }
 
 impl<'a, 'b, L: Language, N: Analysis<L>> WholeContext<'a, 'b, L, N> {
-    pub(super) const fn new(
-        counts: &'a ClassHistograms,
-        graph: &'b EGraph<L, N>,
-        weigher: Weigher,
-    ) -> Self {
-        Self {
-            counts,
-            graph,
-            weigher,
-        }
+    pub const fn new(counts: &'a ClassHistograms, graph: &'b EGraph<L, N>) -> Self {
+        Self { counts, graph }
     }
 
     /// The counted histograms of a node's children, or `None` if any child was
@@ -38,48 +27,41 @@ impl<'a, 'b, L: Language, N: Analysis<L>> WholeContext<'a, 'b, L, N> {
             .collect()
     }
 
-    pub(super) fn construct(
+    pub fn construct(
         &self,
         id: Id,
         size: usize,
         rest_total: Option<&BigUint>,
-        cursor: &mut DrawCursor<'_>,
-        out: &mut GuideBuilder<L>,
+        session: &mut DrawSession<'_, L>,
     ) -> Id {
         let canon_id = self.graph.find(id);
         let eclass = &self.graph[canon_id];
         let child_budget = size - 1;
-        let active_rest = cursor.active_rest(rest_total);
+        let active_rest = session.active_rest(rest_total);
 
-        let feasible_nodes = eclass
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(node_idx, node)| {
-                let hists = self.child_hists(node)?;
-                let count = sampling::convolve_at(&hists, child_budget)?;
-                Some((node_idx, count, hists))
-            })
-            .collect::<Vec<_>>();
-        let choices = feasible_nodes
-            .iter()
-            .map(|(node_idx, count, _)| Choice::branch(*node_idx, count))
-            .collect::<Vec<_>>();
-        let (pick_idx, _, hists) =
-            &feasible_nodes[self.weigher.pick(&choices, active_rest, cursor)];
+        let (pick_idx, hists) = session.pick_streaming(active_rest, |visitor| {
+            for (node_idx, node) in eclass.nodes.iter().enumerate() {
+                let Some(hists) = self.child_hists(node) else {
+                    continue;
+                };
+                let Some(count) = sampling::convolve_at(&hists, child_budget) else {
+                    continue;
+                };
+                if visitor.visit(node_idx, &count, hists) {
+                    return;
+                }
+            }
+        });
 
-        cursor.step(*pick_idx);
-        draw_node(
-            &eclass.nodes[*pick_idx],
+        session.step(pick_idx);
+        session.draw_node(
+            &eclass.nodes[pick_idx],
             canon_id,
-            self.weigher,
-            hists,
+            &hists,
             child_budget,
             active_rest,
-            cursor,
-            out,
-            |_, child_id, child_size, child_rest, cur, out| {
-                self.construct(child_id, child_size, child_rest, cur, out)
+            |_, child_id, child_size, child_rest, sess| {
+                self.construct(child_id, child_size, child_rest, sess)
             },
         )
     }
@@ -95,16 +77,9 @@ impl<L: Language, N: Analysis<L>> CountTable<L, N> for ClassHistograms {
         graph: &EGraph<L, N>,
         root: Id,
         size: usize,
-        weigher: Weigher,
-        cursor: &mut DrawCursor<'_>,
-        out: &mut GuideBuilder<L>,
+        session: &mut DrawSession<'_, L>,
     ) {
-        WholeContext {
-            counts: self,
-            graph,
-            weigher,
-        }
-        .construct(root, size, Some(&BigUint::ONE), cursor, out);
+        WholeContext::new(self, graph).construct(root, size, Some(&BigUint::ONE), session);
     }
 }
 
@@ -137,10 +112,10 @@ impl<'a, L: Language, N: Analysis<L>> WholePackage<'a, L, N> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::weigher::Weigher::{Count, Uniform};
     use super::super::{DrawingError, GraphDrawer, SamplePackage, test_helpers};
     use super::*;
     use crate::langs::math::{self, Math};
-    use Weigher::{Count, Uniform};
 
     type WholeDrawer<'a, 'b, L, N> = GraphDrawer<'a, 'b, L, N, ClassHistograms>;
 

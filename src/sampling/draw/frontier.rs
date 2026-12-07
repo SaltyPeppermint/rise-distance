@@ -2,11 +2,10 @@ use egg::{Analysis, EGraph, Id, Language};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 
-use super::weigher::{Choice, Weigher};
+use super::weigher::StreamVisitor;
 use super::whole::WholeContext;
-use super::{CountTable, DrawCursor, Package, draw_node};
+use super::{CountTable, DrawSession, Package};
 use crate::eqsat::EqsatResult;
-use crate::origin::GuideBuilder;
 use crate::previous::PrevId;
 use crate::sampling::count::novel::NovelTermCount;
 use crate::sampling::{self, INLINE_ARITY};
@@ -21,143 +20,172 @@ use crate::utils::HashMap;
 struct FrontierContext<'a, 'g, L: Language, N: Analysis<L>> {
     counts: &'a NovelTermCount,
     graph: &'g EGraph<L, N>,
-    weigher: Weigher,
 }
 
 impl<L: Language, N: Analysis<L>> FrontierContext<'_, '_, L, N> {
-    fn histogram(&self, child: Id, state: State) -> Option<&HashMap<usize, BigUint>> {
-        let canon = self.graph.find(child);
-        match state {
-            State::Novel => self.counts.novel_histogram(canon),
-            State::SharedWith(prev) => self.counts.joint_histogram(canon, prev),
-        }
-    }
-
-    fn make_branch(
-        &self,
-        curr: Id,
-        node_idx: usize,
-        child_states: SmallVec<[State; INLINE_ARITY]>,
-        child_budget: usize,
-    ) -> Option<Branch<'_>> {
-        let child_hists = self.graph[curr].nodes[node_idx]
-            .children()
-            .iter()
-            .copied()
-            .zip(child_states.iter().copied())
-            .map(|(child, state)| self.histogram(child, state))
-            .collect::<Option<SmallVec<[_; INLINE_ARITY]>>>()?;
-        let count = sampling::convolve_at(&child_hists, child_budget)?;
-        Some(Branch {
-            node_idx,
-            child_states,
-            count,
-            child_hists,
-        })
-    }
-
     /// Construct a term in `state` using only feasible frontier productions
-    /// that still have unsampled completions in `cursor`.
+    /// that still have unsampled completions in `session`.
     fn construct(
         &self,
         id: Id,
         size: usize,
         state: State,
         rest_total: Option<&BigUint>,
-        cursor: &mut DrawCursor<'_>,
-        out: &mut GuideBuilder<L>,
+        session: &mut DrawSession<'_, L>,
     ) -> Id {
         let curr = self.graph.find(id);
         if matches!(state, State::SharedWith(_)) && self.counts.is_unchanged(curr) {
-            return WholeContext::new(self.counts.unchanged_whole(), self.graph, self.weigher)
-                .construct(curr, size, rest_total, cursor, out);
+            return WholeContext::new(self.counts.unchanged_whole(), self.graph)
+                .construct(curr, size, rest_total, session);
         }
-        let active_rest = cursor.active_rest(rest_total);
+        let active_rest = session.active_rest(rest_total);
 
-        let branches = self.branches(curr, size, state);
-        assert!(
-            !branches.is_empty(),
-            "frontier state has at least one feasible production"
-        );
+        let (branch_idx, branch) = session.pick_streaming(active_rest, |visitor| match state {
+            State::Novel => self.visit_novel_branches(curr, size, visitor),
+            State::SharedWith(prev) => self.visit_shared_branches(curr, size, prev, visitor),
+        });
+        session.step(branch_idx);
 
-        let choices = branches
-            .iter()
-            .enumerate()
-            .map(|(branch_idx, branch)| Choice::branch(branch_idx, &branch.count))
-            .collect::<Vec<_>>();
-        let branch_idx = self.weigher.pick(&choices, active_rest, cursor);
-        cursor.step(branch_idx);
-
-        let branch = &branches[branch_idx];
-        draw_node(
+        session.draw_node(
             &self.graph[curr].nodes[branch.node_idx],
             curr,
-            self.weigher,
             &branch.child_hists,
             size - 1,
             active_rest,
-            cursor,
-            out,
-            |i, child_id, child_size, child_rest, cur, out| {
+            |i, child_id, child_size, child_rest, sess| {
                 self.construct(
                     child_id,
                     child_size,
                     branch.child_states[i],
                     child_rest,
-                    cur,
-                    out,
+                    sess,
                 )
             },
         )
     }
 
-    fn branches(&self, curr: Id, size: usize, state: State) -> Vec<Branch<'_>> {
-        match state {
-            State::Novel => self.novel_branches(curr, size),
-            State::SharedWith(prev) => self.shared_branches(curr, size, prev),
-        }
-    }
-
-    fn shared_branches(&self, curr: Id, size: usize, prev: PrevId) -> Vec<Branch<'_>> {
-        self.counts
-            .prev_nodes_of(prev)
-            .iter()
-            .filter_map(|pn| {
-                let child_states = pn
+    fn visit_shared_branches<'a>(
+        &'a self,
+        curr: Id,
+        size: usize,
+        prev: PrevId,
+        visitor: &mut StreamVisitor<'_, '_, Branch<'a>>,
+    ) {
+        let child_budget = size - 1;
+        let mut branch_idx = 0usize;
+        for pn in self.counts.prev_nodes_of(prev) {
+            let Some(child_hists) = self.graph[curr].nodes[pn.node_idx]
+                .children()
+                .iter()
+                .copied()
+                .zip(pn.prev_children.iter().copied())
+                .map(|(child, pc)| self.counts.joint_histogram(self.graph.find(child), pc))
+                .collect::<Option<SmallVec<[_; INLINE_ARITY]>>>()
+            else {
+                continue;
+            };
+            let Some(count) = sampling::convolve_at(&child_hists, child_budget) else {
+                continue;
+            };
+            let branch = Branch {
+                node_idx: pn.node_idx,
+                child_states: pn
                     .prev_children
                     .iter()
                     .copied()
                     .map(State::SharedWith)
-                    .collect();
-                self.make_branch(curr, pn.node_idx, child_states, size - 1)
-            })
-            .collect()
+                    .collect(),
+                child_hists,
+            };
+            let idx = branch_idx;
+            branch_idx += 1;
+            if visitor.visit(idx, &count, branch) {
+                return;
+            }
+        }
     }
 
-    fn novel_branches(&self, curr: Id, size: usize) -> Vec<Branch<'_>> {
-        self.graph[curr]
-            .nodes
-            .iter()
-            .enumerate()
-            .flat_map(|(node_idx, node)| {
-                let slot_options = node.children().iter().map(|&child| {
-                    std::iter::once(State::Novel).chain(
-                        self.counts
-                            .cover_of(self.graph.find(child))
-                            .iter()
-                            .copied()
-                            .map(State::SharedWith),
-                    )
-                });
+    fn visit_novel_branches<'a>(
+        &'a self,
+        curr: Id,
+        size: usize,
+        visitor: &mut StreamVisitor<'_, '_, Branch<'a>>,
+    ) {
+        let child_budget = size - 1;
+        let mut branch_idx = 0usize;
 
-                cartesian_product(slot_options)
-                    .into_iter()
-                    .filter(move |profile| !self.completes_prev_node(curr, node_idx, profile))
-                    .filter_map(move |child_states| {
-                        self.make_branch(curr, node_idx, child_states, size - 1)
-                    })
-            })
-            .collect()
+        for (node_idx, node) in self.graph[curr].nodes.iter().enumerate() {
+            let children = node.children();
+            if children.is_empty() {
+                if child_budget != 0 || self.completes_prev_node(curr, node_idx, &[]) {
+                    continue;
+                }
+                let idx = branch_idx;
+                branch_idx += 1;
+                let branch = Branch {
+                    node_idx,
+                    child_states: SmallVec::new(),
+                    child_hists: SmallVec::new(),
+                };
+                if visitor.visit(idx, &BigUint::ONE, branch) {
+                    return;
+                }
+                continue;
+            }
+
+            // Pre-resolve existing histograms per child slot so missing states
+            // are pruned before enumerating combinations.
+            let Some(slot_options) = children
+                .iter()
+                .map(|&child| {
+                    let canon = self.graph.find(child);
+                    let opts: SmallVec<[SlotOption<'a>; 8]> = self
+                        .counts
+                        .novel_histogram(canon)
+                        .map(|h| (State::Novel, h))
+                        .into_iter()
+                        .chain(self.counts.cover_of(canon).iter().filter_map(|&pc| {
+                            self.counts
+                                .joint_histogram(canon, pc)
+                                .map(|h| (State::SharedWith(pc), h))
+                        }))
+                        .collect();
+                    (!opts.is_empty()).then_some(opts)
+                })
+                .collect::<Option<SmallVec<[_; INLINE_ARITY]>>>()
+            else {
+                continue;
+            };
+
+            // Zero-allocation lexicographic odometer over `slot_options`.
+            let mut odometer = SmallVec::<[usize; INLINE_ARITY]>::from_elem(0, slot_options.len());
+            loop {
+                let (child_states, child_hists): (ChildStates, ChildHists<'a>) = odometer
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, &opt_idx)| slot_options[slot][opt_idx])
+                    .unzip();
+
+                if !self.completes_prev_node(curr, node_idx, &child_states)
+                    && let Some(count) = sampling::convolve_at(&child_hists, child_budget)
+                {
+                    let idx = branch_idx;
+                    branch_idx += 1;
+                    let branch = Branch {
+                        node_idx,
+                        child_states,
+                        child_hists,
+                    };
+                    if visitor.visit(idx, &count, branch) {
+                        return;
+                    }
+                }
+
+                if !advance_odometer(&mut odometer, &slot_options) {
+                    break;
+                }
+            }
+        }
     }
 
     fn completes_prev_node(&self, curr: Id, node_idx: usize, profile: &[State]) -> bool {
@@ -186,16 +214,13 @@ impl<L: Language, N: Analysis<L>> CountTable<L, N> for NovelTermCount {
         graph: &EGraph<L, N>,
         root: Id,
         size: usize,
-        weigher: Weigher,
-        cursor: &mut DrawCursor<'_>,
-        out: &mut GuideBuilder<L>,
+        session: &mut DrawSession<'_, L>,
     ) {
         FrontierContext {
             counts: self,
             graph,
-            weigher,
         }
-        .construct(root, size, State::Novel, Some(&BigUint::ONE), cursor, out);
+        .construct(root, size, State::Novel, Some(&BigUint::ONE), session);
     }
 }
 
@@ -206,39 +231,27 @@ enum State {
     SharedWith(PrevId),
 }
 
+type SlotOption<'a> = (State, &'a HashMap<usize, BigUint>);
+type ChildStates = SmallVec<[State; INLINE_ARITY]>;
+type ChildHists<'a> = SmallVec<[&'a HashMap<usize, BigUint>; INLINE_ARITY]>;
+
 /// One feasible root-production/profile choice at a `(class, size, state)`.
 struct Branch<'a> {
     node_idx: usize,
-    child_states: SmallVec<[State; INLINE_ARITY]>,
-    count: BigUint,
-    child_hists: SmallVec<[&'a HashMap<usize, BigUint>; INLINE_ARITY]>,
+    child_states: ChildStates,
+    child_hists: ChildHists<'a>,
 }
 
-/// Cartesian product over an iterator of per-slot option iterators.
-/// For zero slots, returns `[[]]` (a single empty combination).
-fn cartesian_product<T, S, I>(slots: I) -> Vec<SmallVec<[T; INLINE_ARITY]>>
-where
-    T: Copy,
-    S: IntoIterator<Item = T>,
-    I: IntoIterator<Item = S>,
-{
-    let mut combos = vec![SmallVec::new()];
-    for slot in slots {
-        let options = slot.into_iter().collect::<SmallVec<[T; 4]>>();
-        if options.is_empty() {
-            return Vec::new();
+/// Advance a lexicographic odometer in place, returning `false` when it wraps.
+fn advance_odometer<T>(odometer: &mut [usize], slots: &[SmallVec<[T; 8]>]) -> bool {
+    for (idx, opts) in odometer.iter_mut().zip(slots).rev() {
+        *idx += 1;
+        if *idx < opts.len() {
+            return true;
         }
-        let mut next = Vec::with_capacity(combos.len() * options.len());
-        for prefix in &combos {
-            for &opt in &options {
-                let mut combo = prefix.clone();
-                combo.push(opt);
-                next.push(combo);
-            }
-        }
-        combos = next;
+        *idx = 0;
     }
-    combos
+    false
 }
 
 /// Borrowed e-graph and complete count tables for frontier sample construction.
@@ -269,11 +282,11 @@ impl<'a, L: Language, N: Analysis<L>> FrontierPackage<'a, L, N> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::weigher::Weigher::{Count, Uniform};
     use super::super::{GraphDrawer, SamplePackage, test_helpers};
     use super::*;
     use crate::langs::math::{self, Math};
     use crate::previous::PrevSnapshot;
-    use Weigher::{Count, Uniform};
 
     type FrontierDrawer<'a, 'g, L, N> = GraphDrawer<'a, 'g, L, N, NovelTermCount>;
 
