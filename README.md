@@ -1,4 +1,4 @@
-# rise-distance
+# yolk
 
 Exact-size term sampling and guided equality saturation over cyclic e-graphs.
 

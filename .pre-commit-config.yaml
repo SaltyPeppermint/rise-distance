@@ -67,7 +67,7 @@ repos:
 
       - id: typst-compile
         name: typst compile
-        entry: typst compile typst/main.typ /tmp/rise-distance-slides.pdf
+        entry: typst compile typst/main.typ /tmp/yolk-slides.pdf
         language: system
         files: \.typ$
         pass_filenames: false

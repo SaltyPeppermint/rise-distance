@@ -12,12 +12,12 @@ use num_bigint::BigUint;
 use serde::Serialize;
 use time::OffsetDateTime;
 
-use rise_distance::cli::{Measured, Policy};
-use rise_distance::eqsat::EqsatConfig;
-use rise_distance::langs::{Lang, math, prop};
-use rise_distance::origin::Guide;
-use rise_distance::sampling::{FrontierPackage, SamplePackage, WholePackage};
-use rise_distance::utils;
+use yolk::cli::{Measured, Policy};
+use yolk::eqsat::EqsatConfig;
+use yolk::langs::{Lang, math, prop};
+use yolk::origin::Guide;
+use yolk::sampling::{FrontierPackage, SamplePackage, WholePackage};
+use yolk::utils;
 
 #[derive(Parser)]
 #[command(

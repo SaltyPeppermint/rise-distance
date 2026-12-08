@@ -1496,43 +1496,6 @@ wheels = [
 ]
 
 [[package]]
-name = "rise-distance-analysis"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "altair" },
-    { name = "jupyter" },
-    { name = "polars" },
-    { name = "pydantic" },
-    { name = "tqdm" },
-    { name = "vl-convert-python" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "nbstripout" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "altair", specifier = ">=6.2.2" },
-    { name = "jupyter", specifier = ">=1.1.1" },
-    { name = "polars", specifier = ">=2.2.0" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "tqdm", specifier = ">=4.70.1" },
-    { name = "vl-convert-python", specifier = ">=1.9.0.post1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "nbstripout" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[[package]]
 name = "rpds-py"
 version = "2026.9.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1917,4 +1880,41 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/bf/60/bc7a980fc78837d6ef8f5940cca4cadc433364503a4c4d42e2a7a0de3231/widgetsnbextension-4.0.16.tar.gz", hash = "sha256:adeea0ae78f0856ee4945f413299801b82a0a01416303301f39a704282a37b73", size = 1111094, upload-time = "2026-08-18T08:52:55.859Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/34/95/40e17e20046b7bc820d29d09ae84ec157ec8dd6e6f6cd722626292c31b2e/widgetsnbextension-4.0.16-py3-none-any.whl", hash = "sha256:a31a8774885b96fe825462f5d6496166f0c7cae111195b6465c801d230eb5a4e", size = 2225148, upload-time = "2026-08-18T08:52:53.736Z" },
+]
+
+[[package]]
+name = "yolk"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "altair" },
+    { name = "jupyter" },
+    { name = "polars" },
+    { name = "pydantic" },
+    { name = "tqdm" },
+    { name = "vl-convert-python" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "nbstripout" },
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "altair", specifier = ">=6.2.2" },
+    { name = "jupyter", specifier = ">=1.1.1" },
+    { name = "polars", specifier = ">=2.2.0" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+    { name = "tqdm", specifier = ">=4.70.1" },
+    { name = "vl-convert-python", specifier = ">=1.9.0.post1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "nbstripout" },
+    { name = "ruff" },
+    { name = "ty" },
 ]

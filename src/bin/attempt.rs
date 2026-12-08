@@ -23,10 +23,10 @@ use clap::Parser;
 use egg::{Analysis, FromOp, Language, RecExpr, Rewrite};
 use serde::Serialize;
 
-use rise_distance::cli::Measured;
-use rise_distance::eqsat::{EqsatConfig, GoalRun};
-use rise_distance::langs::{Lang, math, prop};
-use rise_distance::origin::Guide;
+use yolk::cli::Measured;
+use yolk::eqsat::{EqsatConfig, GoalRun};
+use yolk::langs::{Lang, math, prop};
+use yolk::origin::Guide;
 
 #[derive(Parser)]
 #[command(

@@ -1,4 +1,4 @@
-// Shared palette, helpers, and Touying/Fletcher setup for rise-distance slides.
+// Shared palette, helpers, and Touying/Fletcher setup for yolk slides.
 
 #import "@preview/touying:0.8.0": *
 #import themes.metropolis: *

@@ -7,10 +7,10 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 
-use rise_distance::cli::Measured;
-use rise_distance::eqsat::{EqsatConfig, StopReason};
-use rise_distance::generator::{Samplable, SizeUniformSampler};
-use rise_distance::langs::{Lang, math, prop};
+use yolk::cli::Measured;
+use yolk::eqsat::{EqsatConfig, StopReason};
+use yolk::generator::{Samplable, SizeUniformSampler};
+use yolk::langs::{Lang, math, prop};
 
 #[derive(Parser)]
 #[command(

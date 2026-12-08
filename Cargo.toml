@@ -1,11 +1,11 @@
 [package]
-name = "rise-distance"
+name = "yolk"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
 [lib]
-name = "rise_distance"
+name = "yolk"
 crate-type = ["rlib"]
 
 [dependencies]

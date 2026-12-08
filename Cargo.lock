@@ -708,28 +708,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rise-distance"
-version = "0.1.0"
-dependencies = [
- "clap",
- "egg",
- "foldhash 0.2.0",
- "hashbrown 0.17.2",
- "num-bigint 0.5.1",
- "num-rational",
- "procfs",
- "rand",
- "rand_chacha",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
- "tikv-jemalloc-ctl",
- "tikv-jemallocator",
- "time",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1143,6 +1121,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
+]
+
+[[package]]
+name = "yolk"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "egg",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "num-bigint 0.5.1",
+ "num-rational",
+ "procfs",
+ "rand",
+ "rand_chacha",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+ "tikv-jemalloc-ctl",
+ "tikv-jemallocator",
+ "time",
 ]
 
 [[package]]

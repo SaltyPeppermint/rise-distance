@@ -1,5 +1,5 @@
 {
-  description = "rise-distance dev shell";
+  description = "yolk dev shell";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
