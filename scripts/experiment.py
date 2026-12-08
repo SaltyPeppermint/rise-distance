@@ -50,7 +50,7 @@ BASE_FLAGS: dict[str, FlagValue] = {
     # "sample_policy": "count",
     "tree_width": 30,
     # "full_union": False,
-    "guides_per_attempt": 100,
+    # "guides_per_attempt": 100,
     # "search_policy": "dfs",
     "sampling_backoff": "linear",
 }
@@ -70,8 +70,8 @@ GRID: dict[str, tuple[FlagValue, ...]] = {
     # "sampling_backoff": ("gallop", "linear"),
     "search_policy": ("dfs", "bfs"),
     "full_union": (True, False),
-    # "guides_per_attempt": (1,2,5),
-    "sample_region": ("frontier", "whole", "mixed"),
+    "guides_per_attempt": (1, 10, 100),
+    "sample_region": ("frontier", "whole", "mixed", "combined"),
 }
 
 

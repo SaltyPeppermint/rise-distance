@@ -89,6 +89,7 @@ class SampleRegion(StrEnum):
     WHOLE = "whole"
     FRONTIER = "frontier"
     MIXED = "mixed"
+    COMBINED = "combined"
 
 
 class SearchArgs(ReplayArgs):
@@ -161,7 +162,8 @@ class SearchArgs(ReplayArgs):
         default=SampleRegion.WHOLE,
         description=(
             "Which part of the guide e-graph to sample: `whole`, `frontier`, "
-            "or `mixed` (50/50 whole then frontier, interleaved)."
+            "`mixed` (50/50 whole and frontier interleaved per guide), or "
+            "`combined` (50/50 pure whole and pure frontier batches alternated)."
         ),
     )
 
@@ -180,6 +182,8 @@ class SearchArgs(ReplayArgs):
             and (self.tree_width * self.guides_per_attempt) % 2 != 0
         ):
             raise ValueError("mixed sample_region requires an even tree_width * guides_per_attempt")
+        if self.sample_region is SampleRegion.COMBINED and self.tree_width % 2 != 0:
+            raise ValueError("combined sample_region requires an even tree_width")
         return self
 
     @property
@@ -484,11 +488,14 @@ class SearchFrontier(ABC):
         pools: SamplePools,
         trace: PairTrace,
         budget: Budget,
+        *,
+        alternate_halves: bool = False,
     ) -> None:
         self.guides_per_attempt = guides_per_attempt
         self.pools = pools
         self.trace = trace
         self.budget = budget
+        self.alternate_halves = alternate_halves
         # The first `pop` draws the root's pool.
         self.root = SearchNode(node_id=0, parent_id=None, depth=0, guide=None, s_expr=root)
         self._ids = itertools.count(1)
@@ -529,23 +536,38 @@ class SearchFrontier(ABC):
             )
         self.budget.charge(wall_time)
 
-        children = []
-        for guide in expansion.children:
-            if guide in self._seen:
-                continue
-            self._seen.add(guide)
-            children.append(
-                SearchNode(
-                    next(self._ids),
-                    node.node_id,
-                    node.depth + 1,
-                    guide,
-                    guide.expr,
-                    terminal=expansion.saturated,
-                )
-            )
         k = self.guides_per_attempt
-        batches = [tuple(children[i : i + k]) for i in range(0, len(children) - k + 1, k)]
+
+        def batch_guides(guides: tuple[Guide, ...]) -> list[tuple[SearchNode, ...]]:
+            children = []
+            for guide in guides:
+                if guide in self._seen:
+                    continue
+                self._seen.add(guide)
+                children.append(
+                    SearchNode(
+                        next(self._ids),
+                        node.node_id,
+                        node.depth + 1,
+                        guide,
+                        guide.expr,
+                        terminal=expansion.saturated,
+                    )
+                )
+            return [tuple(children[i : i + k]) for i in range(0, len(children) - k + 1, k)]
+
+        if self.alternate_halves:
+            half = len(expansion.children) // 2
+            whole_batches = batch_guides(expansion.children[:half])
+            frontier_batches = batch_guides(expansion.children[half:])
+            batches = [
+                batch
+                for pair in itertools.zip_longest(whole_batches, frontier_batches)
+                for batch in pair
+                if batch is not None
+            ]
+        else:
+            batches = batch_guides(expansion.children)
 
         self.trace.expansions.append(
             {
@@ -621,7 +643,12 @@ async def search_pair(
     budget = Budget(max_time=args.max_pair_time, max_attempts=args.max_attempts)
     trace = PairTrace(pair)
     frontier = args.search_policy.frontier(
-        args.guides_per_attempt, pair.start, pools, trace, budget
+        args.guides_per_attempt,
+        pair.start,
+        pools,
+        trace,
+        budget,
+        alternate_halves=args.sample_region is SampleRegion.COMBINED,
     )
 
     while True:

@@ -57,7 +57,7 @@ struct Args {
     #[arg(long, value_enum)]
     policy: Policy,
 
-    /// Which part of the e-graph to sample from (`whole`, `frontier`, or `mixed`).
+    /// Which part of the e-graph to sample from (`whole`, `frontier`, `mixed`, or `combined`).
     #[arg(long, value_enum, default_value_t = SampleRegion::Whole)]
     sample_region: SampleRegion,
 }
@@ -69,6 +69,7 @@ enum SampleRegion {
     Whole,
     Frontier,
     Mixed,
+    Combined,
 }
 
 fn main() {
@@ -164,21 +165,25 @@ where
             args.n_samples,
             FrontierPackage::build(result, args.n_samples),
         )?,
-        SampleRegion::Mixed => {
+        SampleRegion::Mixed | SampleRegion::Combined => {
             if args.n_samples == 0 || !args.n_samples.is_multiple_of(2) {
                 return Err(format!(
-                    "mixed sampling requires a non-zero even n_samples, got {}",
-                    args.n_samples
+                    "{:?} sampling requires a non-zero even n_samples, got {}",
+                    args.sample_region, args.n_samples
                 ));
             }
             let half = args.n_samples / 2;
             let whole = draw_from_package(args, half, WholePackage::build(result, half))?;
             let frontier = draw_from_package(args, half, FrontierPackage::build(result, half))?;
-            whole
-                .into_iter()
-                .zip(frontier)
-                .flat_map(|(a, b)| [a, b])
-                .collect()
+            if matches!(args.sample_region, SampleRegion::Mixed) {
+                whole
+                    .into_iter()
+                    .zip(frontier)
+                    .flat_map(|(a, b)| [a, b])
+                    .collect()
+            } else {
+                whole.into_iter().chain(frontier).collect()
+            }
         }
     };
     eprintln!(

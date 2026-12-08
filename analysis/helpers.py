@@ -27,7 +27,7 @@ MEASURE_ORDER = ("first success", "whole search")
 OUTCOME_ORDER = ("both", "guided only", "unguided only", "neither")
 BRUTE_COST_OUTCOMES = ("guided failed", "guided proved")
 PAIR_OUTCOMES = ("eventually proved", "never proved")
-REGION_ORDER = ("whole", "frontier", "mixed")
+REGION_ORDER = ("whole", "frontier", "mixed", "combined")
 REGION_OUTCOME_ORDER = ("both", "whole only", "frontier only", "neither")
 
 POLICY = "search_policy"
