@@ -1,4 +1,47 @@
+from typing import TypedDict
+
 import polars as pl
+from pydantic import TypeAdapter
+
+
+class StartPayload(TypedDict):
+    term: str
+    draws: int
+
+
+class SampleGuide(TypedDict):
+    expr: str
+    origins: list[int]
+
+
+class SampleRecord(TypedDict):
+    samples: list[SampleGuide]
+    nodes: int
+    classes: int
+    iters: int
+    time: float
+    final_live_heap: int
+    peak_live_heap: int
+    stop_reason: str
+
+
+class AttemptSummary(TypedDict):
+    reached: bool
+    panic: bool
+    stop_reason: str
+    iters: int | None
+    nodes: int | None
+    classes: int | None
+    total_applied: int | None
+    eqsat_time: float | None
+    final_live_heap: int | None
+    peak_live_heap: int | None
+
+
+START_PAYLOAD_ADAPTER: TypeAdapter[StartPayload] = TypeAdapter(StartPayload)
+SAMPLE_RECORDS_ADAPTER: TypeAdapter[list[SampleRecord]] = TypeAdapter(list[SampleRecord])
+ATTEMPT_SUMMARY_ADAPTER: TypeAdapter[AttemptSummary] = TypeAdapter(AttemptSummary)
+
 
 ATTEMPT_DTYPES = {
     "reached": pl.Boolean,

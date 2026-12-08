@@ -6,7 +6,7 @@ Keeps start terms with all `goals` proven at `min_rss` and writes `problems.json
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -23,6 +23,12 @@ from common import (
     run_json_subprocess,
 )
 from errors import MemoryKilled, TimeoutKilled
+from schemes import (
+    ATTEMPT_SUMMARY_ADAPTER,
+    SAMPLE_RECORDS_ADAPTER,
+    START_PAYLOAD_ADAPTER,
+    AttemptSummary,
+)
 
 # Seconds past `max_time` before a child (`start`, `sample`, or `attempt`) is killed.
 TIMEOUT_GRACE = 5.0
@@ -133,6 +139,26 @@ class GenerateArgs(BaseModel):
         }
 
 
+class StartRow(TypedDict):
+    start: str
+    start_size: int
+    start_draws: int
+    start_seed: int
+    start_retry: int
+
+
+class SampledRow(StartRow):
+    goals: list[str]
+
+
+class PairRow(StartRow):
+    goal: str
+
+
+class ProblemRow(PairRow, AttemptSummary):
+    peak_rss: int
+
+
 def derive_seed(*fields: int) -> int:
     """Stable 64-bit BLAKE2 seed, independent of scheduling."""
     h = hashlib.blake2b(digest_size=8, person=b"rise-seed-v1")
@@ -143,7 +169,7 @@ def derive_seed(*fields: int) -> int:
 
 async def run_start(
     args: GenerateArgs, limit: PrioritySlot, flags: list[str], slot: tuple[int, int]
-) -> dict[str, Any] | None:
+) -> StartRow | None:
     """Sample one validated start term for `slot` under `max_rss` and `timeout`.
 
     OOM and timeout kills retry with a bumped seed so the same fatal draw isn't
@@ -164,6 +190,7 @@ async def run_start(
         try:
             measured = await run_json_subprocess(
                 cmd,
+                START_PAYLOAD_ADAPTER,
                 what=what,
                 limit=limit,
                 max_rss_bytes=args.max_rss_bytes,
@@ -190,8 +217,8 @@ async def run_start(
 
 
 async def run_samples(
-    args: GenerateArgs, limit: PrioritySlot, flags: list[str], row: dict[str, Any]
-) -> dict[str, Any] | None:
+    args: GenerateArgs, limit: PrioritySlot, flags: list[str], row: StartRow
+) -> SampledRow | None:
     """Draw goal samples from one start term's novel frontier."""
     cmd = [
         str(SAMPLE_BIN),
@@ -208,6 +235,7 @@ async def run_samples(
     try:
         measured = await run_json_subprocess(
             cmd,
+            SAMPLE_RECORDS_ADAPTER,
             what=f"samples for start term {row['start']!r}",
             limit=limit,
             max_rss_bytes=args.max_rss_bytes,
@@ -224,8 +252,8 @@ async def run_samples(
 
 
 async def run_attempt(
-    args: GenerateArgs, limit: PrioritySlot, flags: list[str], pair: dict[str, Any]
-) -> dict[str, Any] | None:
+    args: GenerateArgs, limit: PrioritySlot, flags: list[str], pair: PairRow
+) -> ProblemRow | None:
     """Measure what the unguided start->goal search actually costs."""
     cmd = [
         str(ATTEMPT_BIN),
@@ -235,6 +263,7 @@ async def run_attempt(
     try:
         measured = await run_json_subprocess(
             cmd,
+            ATTEMPT_SUMMARY_ADAPTER,
             what=f"attempt for goal {pair['goal']!r}",
             limit=limit,
             max_rss_bytes=args.max_rss_bytes,
@@ -276,26 +305,33 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
         )
 
     # Distinct terms only; two slots of one size can sample the same term.
-    unique: dict[str, dict] = {}
+    unique: dict[str, StartRow] = {}
     for s in starts:
         unique.setdefault(s["start"], s)
     starts = list(unique.values())
 
     enriched = await fan_out(lambda s: run_samples(args, limit, flags, s), starts, "samples")
-    pairs = [
-        {**{k: v for k, v in row.items() if k != "goals"}, "goal": goal}
+    pairs: list[PairRow] = [
+        {
+            "start": row["start"],
+            "start_size": row["start_size"],
+            "start_draws": row["start_draws"],
+            "start_seed": row["start_seed"],
+            "start_retry": row["start_retry"],
+            "goal": goal,
+        }
         for row in enriched
         for goal in row["goals"]
     ]
 
     measured = await fan_out(lambda p: run_attempt(args, limit, flags, p), pairs, "attempt")
     dropped_killed = len(pairs) - len(measured)
-    heavy = [row for row in measured if (row["peak_rss"] or 0) >= min_rss]
+    heavy = [row for row in measured if row["peak_rss"] >= min_rss]
     proven = [row for row in heavy if row["reached"]]
     dropped_unreached = len(heavy) - len(proven)
 
     # Keep only complete start terms so `n_starts` always yields `n_starts * goals` pairs.
-    by_start: dict[str, list[dict[str, Any]]] = {}
+    by_start: dict[str, list[ProblemRow]] = {}
     for row in proven:
         by_start.setdefault(row["start"], []).append(row)
     problems = [row for rows in by_start.values() if len(rows) == args.goals for row in rows]

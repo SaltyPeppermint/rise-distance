@@ -14,8 +14,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, TextIO
+from typing import Literal, TextIO
 
+from pydantic import TypeAdapter
 from tqdm import tqdm
 
 from errors import (
@@ -26,7 +27,7 @@ from errors import (
     MemoryKilled,
     TimeoutKilled,
 )
-from schemes import ATTEMPT_DTYPES
+from schemes import ATTEMPT_SUMMARY_ADAPTER, AttemptSummary
 
 # Release Rust binaries driven by the scripts.
 START_BIN = Path("target/release/start")
@@ -220,8 +221,8 @@ async def fan_out[T, R](
 
 
 @dataclass(frozen=True)
-class Measured:
-    payload: Any
+class Measured[T]:
+    payload: T
     peak_rss: int
     # Kernel-accounted cgroup CPU time (`cpu.stat` `usage_usec`), in seconds.
     wall_time: float
@@ -284,15 +285,16 @@ def _cgroup_oom_killed(job_dir: Path) -> bool:
     return False
 
 
-async def run_json_subprocess(
+async def run_json_subprocess[T](
     cmd: list[str],
+    adapter: TypeAdapter[T],
     *,
     what: str,
     limit: PrioritySlot,
     max_rss_bytes: int | None = None,
     timeout: float | None = None,
     stdin: bytes | None = None,
-) -> Measured:
+) -> Measured[T]:
     """Run a JSON child pinned to a `limit` core in a per-job cgroup.
 
     Uses cgroup `cpu.stat` for `wall_time` and enforces `max_rss_bytes` and `timeout`.
@@ -347,21 +349,35 @@ async def run_json_subprocess(
             f"{what} returned non-JSON stdout: {e}\n"
             f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
         ) from e
-    return Measured(envelope["payload"], int(envelope["peak_rss"]), wall_time, stderr)
+    return Measured(
+        adapter.validate_python(envelope["payload"]),
+        int(envelope["peak_rss"]),
+        wall_time,
+        stderr,
+    )
 
 
 @dataclass(frozen=True)
 class AttemptResult:
-    summary: dict
+    summary: AttemptSummary
     peak_rss: int | None
     wall_time: float
 
 
-def failure_summary(stop_reason: str) -> dict[str, bool | str | None]:
+def failure_summary(stop_reason: str) -> AttemptSummary:
     """Return a failed `AttemptSummary` row with `None` fields for a non-reporting child."""
-    empty = dict.fromkeys(ATTEMPT_DTYPES)
-    panic = stop_reason == "binary_panic"
-    return {**empty, "reached": False, "panic": panic, "stop_reason": stop_reason}
+    return {
+        "reached": False,
+        "panic": stop_reason == "binary_panic",
+        "stop_reason": stop_reason,
+        "iters": None,
+        "nodes": None,
+        "classes": None,
+        "total_applied": None,
+        "eqsat_time": None,
+        "final_live_heap": None,
+        "peak_live_heap": None,
+    }
 
 
 async def measure_attempt(
@@ -378,6 +394,7 @@ async def measure_attempt(
     try:
         measured = await run_json_subprocess(
             cmd,
+            ATTEMPT_SUMMARY_ADAPTER,
             what=what,
             max_rss_bytes=max_rss_bytes,
             limit=limit,

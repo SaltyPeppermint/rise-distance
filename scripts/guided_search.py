@@ -37,7 +37,14 @@ from common import (
 )
 from errors import ArgTooLong, BinaryPanicked, MemoryKilled, TimeoutKilled
 from replay_args import ReplayArgs
-from schemes import ATTEMPT_SCHEMA, EMPTY_SAMPLE_META, EXPANSION_SCHEMA, PAIR_SCHEMA
+from schemes import (
+    ATTEMPT_SCHEMA,
+    EMPTY_SAMPLE_META,
+    EXPANSION_SCHEMA,
+    PAIR_SCHEMA,
+    SAMPLE_RECORDS_ADAPTER,
+    SampleRecord,
+)
 
 # egg's `StopReason::Saturated` via `{:?}`
 SATURATED = "Saturated"
@@ -288,14 +295,14 @@ class PairTrace:
 
 async def run_capped(
     args: SearchArgs, limit: PrioritySlot, cmd: list[str], what: str, tries: Tries
-) -> tuple[Measured | None, float]:
+) -> tuple[Measured[list[SampleRecord]] | None, float]:
     """Run `sample` under `max_rss`, stepping down and bisecting productive iterations on OOM.
 
     All tries share `args.timeout` and increment `tries`. Returns `(measured, total_wall_time)`
     (or `None` if every try OOMs); timeouts after a fit return that fit.
     """
 
-    async def attempt(max_iters: int | None, spent: float) -> Measured:
+    async def attempt(max_iters: int | None, spent: float) -> Measured[list[SampleRecord]]:
         """One try with what is left of `timeout` after `spent` seconds."""
         left = None
         if args.timeout is not None:
@@ -306,6 +313,7 @@ async def run_capped(
         try:
             return await run_json_subprocess(
                 [*cmd, *cli_flags(max_iters=max_iters)],
+                SAMPLE_RECORDS_ADAPTER,
                 what=what,
                 max_rss_bytes=args.max_rss_bytes,
                 limit=limit,

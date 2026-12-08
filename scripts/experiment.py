@@ -17,7 +17,6 @@ import sys
 import traceback
 from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from baseline import BaselineArgs, compute_baseline
 from benchmode import benchmode_cgroup, benchmode_cpus, elevate
@@ -38,10 +37,12 @@ from guided_search import RESULT_FILES, SearchArgs, search
 DATA_BASE = Path("data")
 EXPERIMENT = "fancy-sparrow"
 
-# Shared by `baseline.py` and `guided_search.py`, so both compute the same baseline.
-BASELINE_FLAGS: dict[str, Any] = {"max_rss": "450M", "n_starts": 100}
+type FlagValue = str | int | float | bool | None
 
-BASE_FLAGS: dict[str, Any] = {
+# Shared by `baseline.py` and `guided_search.py`, so both compute the same baseline.
+BASELINE_FLAGS: dict[str, FlagValue] = {"max_rss": "450M", "n_starts": 100}
+
+BASE_FLAGS: dict[str, FlagValue] = {
     **BASELINE_FLAGS,
     "sampling_retries": 50,
     "seed": 123,
@@ -55,15 +56,15 @@ BASE_FLAGS: dict[str, Any] = {
 }
 
 # Search stops at whatever is hit earlier
-BUDGETS: tuple[dict[str, Any], ...] = (
+BUDGETS: tuple[dict[str, FlagValue], ...] = (
     # {"max_pair_time": 120},
     {"max_pair_time": 300},
     # {"max_pair_time": 300, "max_attempt_time": 10},
     # {"max_attempts": 60},
 )
 
-GRID: dict[str, tuple[Any, ...]] = {
-    "seed": (123, 456),
+GRID: dict[str, tuple[FlagValue, ...]] = {
+    # "seed": (123, 456),
     "sample_policy": ("uniform", "count"),
     # "tree_width": (2, 6),
     # "sampling_backoff": ("gallop", "linear"),
@@ -221,17 +222,23 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
             await generate_problems(slots, language, problems)
 
         # BASELINE, shared by every run below
-        baseline_args = BaselineArgs(path=problems, output=baseline, **BASELINE_FLAGS)
+        baseline_args = BaselineArgs.model_validate(
+            {**BASELINE_FLAGS, "path": problems, "output": baseline}
+        )
         log(await compute_baseline(baseline_args, slots.at(0)))
 
         # GRID SEARCH
         # Validated before any run folder is created; skip completed and resume aborted in place.
         desired = [
-            SearchArgs(
-                **{**BASE_FLAGS, **budget, **dict(zip(GRID, values))},
-                path=problems,
-                baseline=baseline,
-                output=output_base,
+            SearchArgs.model_validate(
+                {
+                    **BASE_FLAGS,
+                    **budget,
+                    **dict(zip(GRID, values)),
+                    "path": problems,
+                    "baseline": baseline,
+                    "output": output_base,
+                }
             )
             for budget, values in itertools.product(BUDGETS, itertools.product(*GRID.values()))
         ]
