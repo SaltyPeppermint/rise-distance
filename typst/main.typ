@@ -8,7 +8,7 @@
   subtitle: [Size-Layered Dynamic Programming over Cyclic E-Graphs],
   author: [Nicole Heinimann],
   // Set to `true` to collapse #pause animations into a static handout PDF.
-  handout: true,
+  handout: false,
 )
 
 #title-slide()

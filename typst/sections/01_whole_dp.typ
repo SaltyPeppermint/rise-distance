@@ -108,94 +108,109 @@ $
 
 == Size-Layered DP Transition (Convolution)
 
+*Shared DP table:*
+- Sparse histograms $"hist"(k)[s]$.
+- Reused for `whole` & `joint`.
+
+#v(6pt)
+*Node count* at child budget $t = s - 1$:
+$
+  "count"(k_0, dots, k_(m-1); t) = ("hist"(k_0) * dots * "hist"(k_(m-1)))[t]
+$
+where $*$ is *discrete histogram convolution*:
+$
+  (A * B)[t] = sum_(a + b = t) A[a] dot B[b]
+$
+- Leaf ($m = 0$): $1$ iff $t = 0$.
+
 #grid(
   columns: (1.05fr, 0.95fr),
   column-gutter: 16pt,
   align: (left + top, left + top),
-  [
-    *Shared DP table:*
-    - Sparse histograms $"hist"(k)[s]$.
-    - Reused for `whole` & `joint`.
+  // [
+  //   *Shared DP table:*
+  //   - Sparse histograms $"hist"(k)[s]$.
+  //   - Reused for `whole` & `joint`.
 
-    #v(6pt)
-    *Node count* at child budget $t = s - 1$:
-    $
-      "count"(k_0, dots, k_(m-1); t) = ("hist"(k_0) * dots * "hist"(k_(m-1)))[t]
-    $
-    where $*$ is *discrete histogram convolution*:
-    $
-      (A * B)[t] = sum_(a + b = t) A[a] dot B[b]
-    $
-    - Leaf ($m = 0$): $1$ iff $t = 0$.
-  ],
-  [
-    #pause
-    *Right-to-left suffix convolution*#footnote[Arity-$>= 3$ nodes cache sparse suffix maps $S_1 dots S_(m-2)$ and drop them after counting.]:
-    $
-      S_(m-1) & = "hist"(k_(m-1)) \
-          S_i & = "hist"(k_i) * S_(i+1) \
-      "count" & = S_0 (t)
-    $
-    #v(4pt)
-    #align(center)[
-      #diagram(
-        spacing: (11mm, 11mm),
-        node-stroke: 1pt + navy,
-        edge-stroke: 1pt + slate,
-        node(
-          (0, 0),
-          [$S_(m-1)$],
-          fill: bg-code,
-          stroke: 0.9pt + slate,
-          corner-radius: 4pt,
-          inset: 6pt,
-          name: <sm>,
-        ),
-        node((1, 0), [$dots$], stroke: none, inset: 3pt, name: <dots>),
-        node(
-          (2, 0),
-          [$S_1$],
-          fill: accent-light,
-          stroke: 1pt + accent,
-          corner-radius: 4pt,
-          inset: 5pt,
-          name: <s1>,
-        ),
-        node(
-          (3, 0),
-          [*$S_0$*],
-          fill: teal-light,
-          stroke: 1.1pt + teal,
-          corner-radius: 4pt,
-          inset: 5pt,
-          name: <s0>,
-        ),
-        node(
-          (2, 1),
-          [$k_1$],
-          fill: bg-code,
-          stroke: 0.8pt + slate,
-          corner-radius: 4pt,
-          inset: 4pt,
-          name: <k1>,
-        ),
-        node(
-          (3, 1),
-          [$k_0$],
-          fill: bg-code,
-          stroke: 0.8pt + slate,
-          corner-radius: 4pt,
-          inset: 4pt,
-          name: <k0>,
-        ),
-        edge(<sm>, <dots>, "->"),
-        edge(<dots>, <s1>, "->"),
-        edge(<s1>, <s0>, "->", label: [$*$]),
-        edge(<k1>, <s1>, "->", label: [$*$], label-side: right),
-        edge(<k0>, <s0>, "->", label: [$*$], label-side: right),
-      )
-    ]
-  ],
+  //   #v(6pt)
+  //   *Node count* at child budget $t = s - 1$:
+  //   $
+  //     "count"(k_0, dots, k_(m-1); t) = ("hist"(k_0) * dots * "hist"(k_(m-1)))[t]
+  //   $
+  //   where $*$ is *discrete histogram convolution*:
+  //   $
+  //     (A * B)[t] = sum_(a + b = t) A[a] dot B[b]
+  //   $
+  //   - Leaf ($m = 0$): $1$ iff $t = 0$.
+  // ],
+  // [
+  //   #pause
+  //   *Right-to-left suffix convolution*#footnote[Arity-$>= 3$ nodes cache sparse suffix maps $S_1 dots S_(m-2)$ and drop them after counting.]:
+  //   $
+  //     S_(m-1) & = "hist"(k_(m-1)) \
+  //         S_i & = "hist"(k_i) * S_(i+1) \
+  //     "count" & = S_0 (t)
+  //   $
+  // #v(4pt)
+  // #align(center)[
+  //   #diagram(
+  //     spacing: (11mm, 11mm),
+  //     node-stroke: 1pt + navy,
+  //     edge-stroke: 1pt + slate,
+  //     node(
+  //       (0, 0),
+  //       [$S_(m-1)$],
+  //       fill: bg-code,
+  //       stroke: 0.9pt + slate,
+  //       corner-radius: 4pt,
+  //       inset: 6pt,
+  //       name: <sm>,
+  //     ),
+  //     node((1, 0), [$dots$], stroke: none, inset: 3pt, name: <dots>),
+  //     node(
+  //       (2, 0),
+  //       [$S_1$],
+  //       fill: accent-light,
+  //       stroke: 1pt + accent,
+  //       corner-radius: 4pt,
+  //       inset: 5pt,
+  //       name: <s1>,
+  //     ),
+  //     node(
+  //       (3, 0),
+  //       [*$S_0$*],
+  //       fill: teal-light,
+  //       stroke: 1.1pt + teal,
+  //       corner-radius: 4pt,
+  //       inset: 5pt,
+  //       name: <s0>,
+  //     ),
+  //     node(
+  //       (2, 1),
+  //       [$k_1$],
+  //       fill: bg-code,
+  //       stroke: 0.8pt + slate,
+  //       corner-radius: 4pt,
+  //       inset: 4pt,
+  //       name: <k1>,
+  //     ),
+  //     node(
+  //       (3, 1),
+  //       [$k_0$],
+  //       fill: bg-code,
+  //       stroke: 0.8pt + slate,
+  //       corner-radius: 4pt,
+  //       inset: 4pt,
+  //       name: <k0>,
+  //     ),
+  //     edge(<sm>, <dots>, "->"),
+  //     edge(<dots>, <s1>, "->"),
+  //     edge(<s1>, <s0>, "->", label: [$*$]),
+  //     edge(<k1>, <s1>, "->", label: [$*$], label-side: right),
+  //     edge(<k0>, <s0>, "->", label: [$*$], label-side: right),
+  //   )
+  // ]
+  // ],
 )
 
 ---

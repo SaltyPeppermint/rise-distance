@@ -266,7 +266,7 @@
   column-gutter: 16pt,
   align: (center + horizon, center + horizon),
   [
-    *Eager: Cartesian Product Live per Frame*
+    *Eager: \ Cartesian Product Live per Frame*
     #v(4pt)
     #diagram(
       spacing: (10mm, 8.5mm),
@@ -305,7 +305,7 @@
   ],
   [
     #pause
-    *Goal: Stream In Place, Keep Only the Selected Branch*
+    *Goal: \ Stream In Place Keep Only the Selected Branch*
     #v(4pt)
     #diagram(
       spacing: (10mm, 8.5mm),
