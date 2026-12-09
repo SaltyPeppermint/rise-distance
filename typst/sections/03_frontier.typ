@@ -24,7 +24,7 @@
     #pause
     #v(8pt)
     #callout(
-      title: "Key Invariant (Rebuilt E-Graph)",
+      title: "Invariant (Rebuilt E-Graph)",
       color: teal,
       bg: teal-light,
     )[
@@ -295,7 +295,7 @@ def match_fixpoint(curr: EGraph, prev_idx: dict[ENode, PrevId]):
 #pause
 #v(6pt)
 #callout(
-  title: "Cost (Motivating Opt 2)",
+  title: "Cost (Motivating Opt 3)",
   color: rose,
   bg: rose-light,
 )[
@@ -314,7 +314,7 @@ def naive_frontier(prev: EGraph, curr: EGraph, root: Id, target: int):
   heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
   whole, joint = defaultdict(dict), defaultdict(dict)
   for L in count(min_sz[root]):
-    active.extend(activate_up_to(L, heap, ctx_cost)) # Opt 1: A* activation
+    active.extend(activate_up_to(L, heap, ctx_cost)) # Opt 1+2: A* activation
     for c in sorted(active, key=ctx_cost.get, reverse=True):
       s = L - ctx_cost[c]
       whole[c][s] = step_whole(curr[c], whole, s)
@@ -327,18 +327,18 @@ def naive_frontier(prev: EGraph, curr: EGraph, root: Id, target: int):
 #pause
 #v(6pt)
 #callout(color: teal, bg: teal-light)[
-  *Shared Opt 1:* A\* activation works the same way for frontier counting. Both `whole` and `joint` step in the same decreasing-`ctx_cost` pass.
+  *Shared Opt 1 & 2:* Context-cost A\* activation works the same way for frontier counting. Both `whole` and `joint` step in the same decreasing-`ctx_cost` pass.
 ]
 
 ---
 
 == Frontier-Specific Memory Bottlenecks
 
-With Opt 1 in place, two frontier-specific bottlenecks remain:
+With Opt 1 & 2 in place, two frontier-specific bottlenecks remain:
 
 #v(8pt)
 #callout(
-  title: "1. Eager prev Indexing & Match Fixpoint  →  Opt 2",
+  title: "1. Eager prev Indexing & Match Fixpoint  →  Opt 3 & Opt 4",
   color: rose,
   bg: rose-light,
 )[
@@ -347,7 +347,7 @@ With Opt 1 in place, two frontier-specific bottlenecks remain:
 #pause
 #v(10pt)
 #callout(
-  title: "2. Duplicate Work on Unchanged Subgraphs  →  Opt 3",
+  title: "2. Duplicate Work on Unchanged Subgraphs  →  Opt 5",
   color: rose,
   bg: rose-light,
 )[

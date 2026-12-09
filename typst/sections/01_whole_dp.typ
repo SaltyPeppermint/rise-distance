@@ -45,7 +45,7 @@ $
   [
     *No fixpoint needed:*
     - Every child has $s_i >= 1$ $arrow$ *$s_i <= s - 1 < s$*.
-    - States `(class, size)` form a *strict DAG*.
+    - States `(class, size)` form a *DAG*.
     - Single sweep $s = 1, 2, 3, dots$ (each entry once).
     #v(6pt)
     #callout(color: teal, bg: teal-light)[
@@ -215,92 +215,7 @@ $
 
 ---
 
-== Baseline Scoping: Min Sizes & Top-Down Budgets
-
-#grid(
-  columns: (1.08fr, 0.92fr),
-  column-gutter: 16pt,
-  align: (left + horizon, center + horizon),
-  [
-    *1. Minimum AST sizes:*
-    - Bottom-up fixpoint $arrow$ $"min"(c)$ = smallest AST size in $c$.
-    - Lower-bounds what each sibling $c_j$ must spend.
-
-    #pause
-    #v(8pt)
-    *2. Top-down budgets (fixed limit $L$):*
-    - $"budget"(c)$ = largest subterm size from $c$ that can appear in a size-$<= L$ term at `root`:
-    $ "budget"("root") = L $
-    $ "cand"(c_i) = "budget"(p) - 1 - sum_(j != i) "min"(c_j) $
-    - Max over parents. Unreachable classes and oversized nodes are omitted.
-  ],
-  [
-    #align(center)[
-      #diagram(
-        spacing: (13mm, 15mm),
-        node-stroke: 1pt + navy,
-        edge-stroke: 1pt + slate,
-        node(
-          (0.5, 0),
-          [`root` \ `budget = 6`],
-          fill: accent-light,
-          stroke: 1pt + accent,
-          corner-radius: 5pt,
-          inset: 6pt,
-          name: <r>,
-        ),
-        node(
-          (0.5, 1),
-          [`+(A, B)` \ costs `1` $arrow$ `5` left],
-          fill: bg-code,
-          stroke: 0.8pt + slate,
-          corner-radius: 4pt,
-          inset: 5pt,
-          name: <op>,
-        ),
-        node(
-          (0, 2),
-          [`A` (`min = 1`) \ *`budget = 2`*],
-          fill: teal-light,
-          stroke: 1pt + teal,
-          corner-radius: 5pt,
-          inset: 5pt,
-          name: <a>,
-        ),
-        node(
-          (1, 2),
-          [`B` (`min = 3`) \ *`budget = 4`*],
-          fill: teal-light,
-          stroke: 1pt + teal,
-          corner-radius: 5pt,
-          inset: 5pt,
-          name: <b>,
-        ),
-        edge(<r>, <op>, "->"),
-        edge(
-          <op>,
-          <a>,
-          "->",
-          label: [$5 - 3$],
-          label-side: left,
-          label-sep: 5pt,
-        ),
-        edge(
-          <op>,
-          <b>,
-          "->",
-          label: [$5 - 1$],
-          label-side: right,
-          label-sep: 5pt,
-        ),
-      )
-    ]
-  ],
-)
-
----
-
-== Baseline Whole-Graph Counting Algorithm
+== Naive Whole-Graph Counting Algorithm
 
 #grid(
   columns: (1.12fr, 0.88fr),
@@ -308,27 +223,25 @@ $
   align: (left + horizon, left + horizon),
   [
     ```python
-    def count_whole(egraph: EGraph, root: Id, L: int):
-      min_sz = compute_min_sizes(egraph)
-      budget = top_down_budgets(egraph, root, min_sz, L)
+    def count_whole(egraph: EGraph, root: Id, target: int):
       whole = defaultdict(dict)
-      for s in range(1, L + 1):
-        for c, bud in budget.items():
-          if s <= bud:
-            whole[c][s] = sum(
-              convolve(whole, n.children, s - 1)
-              for n in egraph[c]
-            )
-      return whole
+      for s in count(1):
+        for c in egraph.classes:
+          whole[c][s] = sum(
+            convolve(whole, n.children, s - 1)
+            for n in egraph[c]
+          )
+        if total_terms(whole[root], s) >= target:
+          return whole, s
     ```
   ],
   [
     #pause
-    - *Single sweep:* each `(c, s)` is computed once, reading only sizes $< s$.
-    - *Scoped:* unreachable classes are omitted from `budget`. Class `c` is only computed for `s <= bud`.
+    - Computes each `(c, s)` once from sizes $< s$ (no fixpoint).
+    - Stops at the smallest size $s^*$ reaching `target` terms at `root`.
     #v(6pt)
-    #callout(color: accent, bg: accent-light)[
-      Exact and cycle-safe, but requires knowing the size limit $L$ upfront.
+    #callout(color: rose, bg: rose-light)[
+      *Bottleneck:* counts every class at every size up to $s^*$, including unreachable and oversized subgraphs.
     ]
   ],
 )

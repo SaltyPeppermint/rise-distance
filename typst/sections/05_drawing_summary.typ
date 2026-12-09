@@ -389,11 +389,11 @@
   fill: (_, y) => if y == 0 { bg-code } else { white },
   table.header([*Component*], [*Baseline*], [*Optimized*]),
   [*Size Scoping*],
-  [Eagerly counts every class for $s = 1 dots s^*$],
+  [Counts every class for $s = 1 dots s^*$],
   [Demand-driven A\* via $"ctx_cost" + "min"$],
 
   [*`prev` Matching*],
-  [Eager global index + match fixpoint],
+  [Global index + match fixpoint],
   [Lazy `prev` nodes + `prev`-class refinement],
 
   [*Unchanged*],

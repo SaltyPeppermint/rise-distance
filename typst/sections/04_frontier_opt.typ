@@ -2,7 +2,7 @@
 
 = Frontier-Specific Memory Optimizations
 
-== Opt 2 Motivation: Cost of a Global prev Index
+== Opt 3 Motivation: Eliminating the Match Fixpoint
 
 #grid(
   columns: (0.94fr, 1.06fr),
@@ -108,37 +108,47 @@
           teal-light
         } else { white }
       },
-      table.header([], [*Naive*], [*Opt 2*]),
+      table.header([], [*Naive*], [*Opt 3*]),
       [*`prev` storage*],
       [Full `EGraph` clone],
       [`PrevSnapshot` (`4 B/node` owner array)],
 
-      [*Upfront work*],
-      [Hash all `prev` e-nodes + `(c, pc)` fixpoint],
-      [Group `prev` indices by `curr.find(pc)`],
+      [*Matching*],
+      [Hash all `prev` nodes + `match_fixpoint`],
+      [Read `curr`'s raw-node prefix directly],
 
       [*`joint` key*], [`(c, pc)`], [`pc` alone (`c` is unique)],
-      [*Unvisited classes*],
-      [Hashed and matched],
-      [Indices only (not materialized)],
     )
     #v(6pt)
     #callout(color: teal, bg: teal-light)[
-      *Goal:* keep `prev` e-node allocation proportional to Opt 1's active classes rather than all of `prev`.
+      *Goal:* drop the `prev` clone, global `prev_idx`, and `match_fixpoint`.
     ]
   ],
 )
 
 ---
 
-== Opt 2: Lazy Node Materialization & prev-Class Refinement
+== Opt 3: prev-Class Refinement & PrevSnapshot
 
 *Invariant:* Every `prev` class $p c$ merges into a *unique* `curr` class $c$ $arrow$ key $"joint"$ by $p c$ alone:
 $
   "joint"(p c, s) = sum_(n in "live"(p c)) thick sum_(s_1 + dots + s_k = s - 1) thick product_(i=1)^k "joint"(p c_i, s_i)
 $
 
-#v(4pt)
+#v(6pt)
+- *`PrevSnapshot` (`4 B/node`):* stores only `raw_id -> prev owner`. The `prev` e-nodes are already in `curr`'s append-only raw-node prefix.
+- *Liveness filter:* keep only `prev` nodes still in `curr[c]`#footnote[Pruning analyses (e.g. constant folding `(* x 0) -> 0`) can drop `prev` non-leaves, so `prev` $cancel(subset.eq)$ `curr`. Binary search in sorted `curr[c]` prevents $"joint" > "whole"$ underflow.].
+
+#pause
+#v(6pt)
+#callout(color: amber, bg: amber-light)[
+  *Remaining issue:* materializing `prev_nodes` for every class upfront still allocates nodes for classes A\* never pops (like oversized `B`).
+]
+
+---
+
+== Opt 4: Lazy Node Materialization
+
 #grid(
   columns: (1.14fr, 0.86fr),
   column-gutter: 14pt,
@@ -162,15 +172,18 @@ $
   ],
   [
     #pause
-    - *`PrevSnapshot` + grouping:* group `prev` node indices by `curr` class#footnote[`PrevSnapshot` stores only `raw_id -> prev owner` (`4 B/node`). The `prev` e-nodes are already in `curr`'s append-only raw-node prefix. Materialized lists are sorted and deduped.].
-    - *Lazy:* materialize `prev` e-nodes *only* on first A\* activation.
-    - *Liveness filter:* keep only nodes still in `curr[c]`#footnote[Pruning analyses (e.g. constant folding `(* x 0) -> 0`) can drop `prev` non-leaves, so `prev` $cancel(subset.eq)$ `curr`. Binary search in sorted `curr[c]` prevents $"joint" > "whole"$ underflow.].
+    - *Upfront:* group `prev` raw indices by `curr.find(raw_id)` into `pending[c]` (integers only).
+    - *On first A\* pop:* `on_activate` pops `pending[c]`, filters live nodes, and populates `prev_nodes[pc]` and `cover[c]` (sorted and deduped).
+    #v(6pt)
+    #callout(color: teal, bg: teal-light)[
+      *Goal:* keep `prev_nodes` allocation proportional to Opt 2's active classes, not all of `prev`.
+    ]
   ],
 )
 
 ---
 
-== Opt 3 Motivation: Duplicate Work on Unchanged Subgraphs
+== Opt 5 Motivation: Duplicate Work on Unchanged Subgraphs
 
 #grid(
   columns: (0.95fr, 1.05fr),
@@ -235,7 +248,7 @@ $
         teal-light
       },
       table.header([*Approach*], [*Tables Stored*], [*`novel(A, s)`*]),
-      [*Without Opt 3*],
+      [*Without Opt 5*],
       [`whole[A]` *+* `joint[A_p]` \ *+* `prev` e-nodes (duplicated work)],
       [Always $0$],
 
@@ -243,12 +256,16 @@ $
       [*`whole[A]` only* \ (parents read `whole[A]`)],
       [Skipped ($equiv 0$)],
     )
+    #v(6pt)
+    #callout(color: teal, bg: teal-light)[
+      *Goal:* compute only `whole[c]` for unchanged classes and skip `joint` and `prev_nodes`.
+    ]
   ],
 )
 
 ---
 
-== Opt 3: Skipping Unchanged Classes ($U$)
+== Opt 5: Skipping Unchanged Classes ($U$)
 
 #grid(
   columns: (1.05fr, 0.95fr),
@@ -267,7 +284,8 @@ $
       while queue:
         for p in parents[queue.popleft()]:
           if p not in changed:
-            changed.add(p); queue.append(p)
+            changed.add(p)
+            queue.append(p)
       return reachable - changed
     ```
     #v(2pt)
@@ -300,18 +318,18 @@ $
 
 ```python
 def optimized_frontier(prev: PrevSnapshot, curr: EGraph, root: Id, target: int):
-  U = compute_unchanged(prev, curr)           # Opt 3: skip joint & prev_nodes on U
+  U = compute_unchanged(prev, curr)           # Opt 5: skip joint & prev_nodes on U
   if root in U: return {}, {}, 0
-  pending = prev_indices_by_class(prev, curr) # Opt 2: group prev indices lazily
+  pending = prev_indices_by_class(prev, curr) # Opt 4: group prev indices lazily
   min_sz = compute_min_sizes(curr)
   heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
   whole, joint = defaultdict(dict), defaultdict(dict)
   prev_nodes, cover = defaultdict(list), defaultdict(set)
   for L in count(min_sz[root]):
-    for c in activate_up_to(L, heap, ctx_cost): # Opt 1: A* pops only needed (c, s)
+    for c in activate_up_to(L, heap, ctx_cost): # Opt 1+2: A* pops only needed (c, s)
       active.append(c)
       if c not in U:
-        on_activate(c, pending, prev, curr, prev_nodes, cover) # Opt 2: materialize
+        on_activate(c, pending, prev, curr, prev_nodes, cover) # Opt 4: materialize
     for c in sorted(active, key=ctx_cost.get, reverse=True):
       s = L - ctx_cost[c]
       whole[c][s] = step_whole(curr[c], whole, s)

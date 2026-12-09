@@ -87,7 +87,7 @@
         }
       },
       table.header([*Class*], [$s=1$], [$s=2$], [$s=3$], [$s=4$], [$s=5$]),
-      [`root`], [—], [*✓*], [*✓*], [*✓*], [*✓*],
+      [`root`], [-], [*✓*], [*✓*], [*✓*], [*✓*],
       [`A`], [*✓*], [*✓*], [*✓*], [*✓*], text(fill: rose)[×],
       [`B` + sub],
       text(fill: amber)[×],
@@ -112,7 +112,97 @@
 
 ---
 
-== Opt 1a: Context Cost (Limit-Independent Budgets)
+== Opt 1a: Min Sizes & Top-Down Budgets (Fixed Limit $L$)
+
+#grid(
+  columns: (1.08fr, 0.92fr),
+  column-gutter: 16pt,
+  align: (left + horizon, center + horizon),
+  [
+    *1. Minimum AST sizes:*
+    - Bottom-up fixpoint $arrow$ $"min"(c)$ = smallest AST size in $c$.
+    - Lower-bounds what each sibling $c_j$ must spend.
+
+    #pause
+    #v(6pt)
+    *2. Top-down budgets (for a fixed limit $L$):*
+    - $"budget"(c)$ = largest subterm size from $c$ in a size-$<= L$ term at `root`:
+    $
+      "budget"("root") = L, quad "cand"(c_i) = "budget"(p) - 1 - sum_(j != i) "min"(c_j)
+    $
+    - Max over parents. Skips unreachable and oversized classes.
+    #v(4pt)
+    #callout(color: amber, bg: amber-light)[
+      *Limitation:* requires knowing $L$ upfront (re-scoping on every retry).
+    ]
+  ],
+  [
+    #align(center)[
+      #diagram(
+        spacing: (13mm, 15mm),
+        node-stroke: 1pt + navy,
+        edge-stroke: 1pt + slate,
+        node(
+          (0.5, 0),
+          [`root` \ `budget = 6`],
+          fill: accent-light,
+          stroke: 1pt + accent,
+          corner-radius: 5pt,
+          inset: 6pt,
+          name: <r>,
+        ),
+        node(
+          (0.5, 1),
+          [`+(A, B)` \ costs `1` $arrow$ `5` left],
+          fill: bg-code,
+          stroke: 0.8pt + slate,
+          corner-radius: 4pt,
+          inset: 5pt,
+          name: <op>,
+        ),
+        node(
+          (0, 2),
+          [`A` (`min = 1`) \ *`budget = 2`*],
+          fill: teal-light,
+          stroke: 1pt + teal,
+          corner-radius: 5pt,
+          inset: 5pt,
+          name: <a>,
+        ),
+        node(
+          (1, 2),
+          [`B` (`min = 3`) \ *`budget = 4`*],
+          fill: teal-light,
+          stroke: 1pt + teal,
+          corner-radius: 5pt,
+          inset: 5pt,
+          name: <b>,
+        ),
+        edge(<r>, <op>, "->"),
+        edge(
+          <op>,
+          <a>,
+          "->",
+          label: [$5 - 3$],
+          label-side: left,
+          label-sep: 5pt,
+        ),
+        edge(
+          <op>,
+          <b>,
+          "->",
+          label: [$5 - 1$],
+          label-side: right,
+          label-sep: 5pt,
+        ),
+      )
+    ]
+  ],
+)
+
+---
+
+== Opt 1b: Context Cost (Limit-Independent Budgets)
 
 *Context cost* $"ctx_cost"(c)$: min AST nodes *outside* $c$ to reach `root`.
 
@@ -199,7 +289,49 @@
 
 ---
 
-== Opt 1b: Demand-Driven Activation via A\*
+== Opt 2 Motivation: Avoiding Unnecessary Graph Traversal
+
+#grid(
+  columns: (1.02fr, 0.98fr),
+  column-gutter: 16pt,
+  align: (left + horizon, left + horizon),
+  [
+    - *Problem:* Dijkstra on `ctx_cost` pops `B` (`ctx_cost = 1`) and traverses its subgraph, even when `min(B) = 50` and $s^* = 5$.
+    - *Idea:* order the heap by $L_0(c) = "ctx_cost"(c) + "min"(c)$ (A\*) instead of `ctx_cost` alone.
+    - *Stepping order:* at root size $L$, sweep active classes in decreasing `ctx_cost` (= increasing $s_c$), so every child $(c_i, s_i)$ is computed before its parent.
+  ],
+  [
+    #pause
+    *Heap priority at $s^* = 5$:*
+    #v(4pt)
+    #set text(size: 13.5pt)
+    #table(
+      columns: (auto, 1fr, 1fr),
+      align: (left, center, center),
+      inset: 6pt,
+      stroke: 0.6pt + border,
+      fill: (x, y) => {
+        if y == 0 { bg-code } else if y == 3 and x == 1 { rose-light } else if (
+          y == 3 and x == 2
+        ) { teal-light } else { white }
+      },
+      table.header([*Class*], [*Dijkstra (`ctx_cost`)*], [*A\* ($L_0$)*]),
+      [`root`], [0], [2],
+      [`A` (`min=1`)], [1], [2],
+      [`B` (`min=50`)],
+      text(weight: "bold", fill: rose)[1 (popped)],
+      text(weight: "bold", fill: teal)[51 (not popped)],
+    )
+    #v(6pt)
+    #callout(color: teal, bg: teal-light)[
+      *Goal:* never visit or allocate DP tables for classes with $L_0 > s^*$.
+    ]
+  ],
+)
+
+---
+
+== Opt 2: Demand-Driven Activation via A\*
 
 Resumable A\* from `root` with path cost $g(c) = "ctx_cost"(c)$ and heuristic $h(c) = "min"(c)$ gives priority $L_0 (c) = g(c) + h(c)$:
 
@@ -210,11 +342,11 @@ Resumable A\* from `root` with path cost $g(c) = "ctx_cost"(c)$ and heuristic $h
   align: (left + horizon, left + horizon),
   [
     *Why A\*:*
-    - Activates classes in exact $L_0 (c)$ order, never visiting $L_0 > s^*$.
-    - Unlike Dijkstra on `ctx_cost`, skips oversized classes near `root` ($"ctx_cost"=1, "min"=100$).
+    - Activates classes in increasing $L_0 (c)$ order, never visiting $L_0 > s^*$.
+    - Skips oversized classes near `root` even when `ctx_cost` is small.
 
     #v(6pt)
-    *Why it is valid (and free):*
+    *Heuristic properties:*
     - $h(c) = "min"(c)$ is already computed for edge weights.
     - $h$ is consistent#footnote[$"min"(p) <= w(p arrow c_i) + "min"(c_i)$, so the first pop finalizes $"ctx_cost"(c)$ even with cycles.], so the first pop is optimal.
   ],

@@ -1,4 +1,3 @@
-// Exact Term Counting & Novel Frontier Analysis — Touying + Fletcher Slidedeck
 // Compile with: typst compile typst/main.typ
 
 #import "theme.typ": *
