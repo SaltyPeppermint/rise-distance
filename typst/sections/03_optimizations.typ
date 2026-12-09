@@ -223,7 +223,11 @@ Resumable A\* from `root` with path cost $g(c) = "ctx_cost"(c)$ and heuristic $h
   [
     #pause
     ```python
-    def activate_up_to(L, heap, ctx_cost):
+    def activate_up_to(
+      L: int,
+      heap: list[tuple[int, int, Id]],
+      ctx_cost: dict[Id, int],
+    ) -> list[Id]:
       newly_active = []
       while heap and heap[0][0] <= L:
         _, g, c = heappop(heap)
@@ -377,7 +381,11 @@ $
   align: (left + horizon, left + horizon),
   [
     ```python
-    def on_activate(c, pending, curr, prev_nodes, cover):
+    def on_activate(
+      c: Id, pending: dict[Id, list[int]], curr: EGraph,
+      prev_nodes: dict[PrevId, list[ENode]],
+      cover: dict[Id, set[PrevId]],
+    ) -> None:
       # Runs once when A* pops c (frees index list)
       for raw_id in pending.pop(c, []):
         node = curr.raw_nodes[raw_id]
@@ -483,7 +491,9 @@ $
   align: (left + horizon, left + horizon),
   [
     ```python
-    def compute_unchanged(prev, curr):
+    def compute_unchanged(
+      prev: EGraph, curr: EGraph
+    ) -> set[Id]:
       changed = {
         c for c in reachable
         if prev_owners(c) != 1 or has_new_nodes(c)
@@ -523,46 +533,31 @@ $
 
 == Putting It Together: Optimized Frontier Analysis
 
-#grid(
-  columns: (1.36fr, 0.64fr),
-  column-gutter: 12pt,
-  align: (left + horizon, left + horizon),
-  [
-    ```python
-    def optimized_frontier(prev, curr, root, target):
-      U = compute_unchanged(prev, curr)             # Opt 3
-      if root in U: return {}, {}, 0                # Opt 3
-      pending = prev_indices_by_class(prev, curr)   # Opt 2
-      min_sz = compute_min_sizes(curr)
-      heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
-      whole, joint = defaultdict(dict), defaultdict(dict)
-      prev_nodes, cover = defaultdict(list), defaultdict(set)
-      for L in count(min_sz[root]):
-        for c in activate_up_to(L, heap, ctx_cost): # Opt 1
-          active.append(c)
-          if c not in U:                            # Opt 3
-            on_activate(c, pending, curr, prev_nodes, cover)
-        for c in sorted(active, key=ctx_cost.get, reverse=True):
-          s = L - ctx_cost[c]                       # Opt 1
-          whole[c][s] = step_whole(curr[c], whole, s)
-          if c not in U:                            # Opt 3
-            for pc in cover[c]:
-              joint[pc][s] = step_joint(
-                prev_nodes[pc], joint, whole, U, s
-              )
-        if total_novel(whole, joint, cover, root, L) >= target:
-          return whole, joint, L
-    ```
-  ],
-  [
-    #callout(color: teal, bg: teal-light)[
-      *Three optimizations composed:*
-      - *Opt 1 (A\*):* pops and steps only the needed `(c, s)` pairs.
-      - *Opt 2 (Lazy):* materializes `prev` nodes only on first pop.
-      - *Opt 3 ($U$):* skips `joint` and `prev` nodes on unchanged subgraphs.
-    ]
-  ],
-)
+```python
+def optimized_frontier(
+  prev: EGraph, curr: EGraph, root: Id, target: int
+) -> tuple[dict[Id, Hist], dict[PrevId, Hist], int]:
+  U = compute_unchanged(prev, curr)           # Opt 3: skip joint & prev_nodes on U
+  if root in U: return {}, {}, 0
+  pending = prev_indices_by_class(prev, curr) # Opt 2: group prev indices lazily
+  min_sz = compute_min_sizes(curr)
+  heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
+  whole, joint = defaultdict(dict), defaultdict(dict)
+  prev_nodes, cover = defaultdict(list), defaultdict(set)
+  for L in count(min_sz[root]):
+    for c in activate_up_to(L, heap, ctx_cost): # Opt 1: A* pops only needed (c, s)
+      active.append(c)
+      if c not in U:
+        on_activate(c, pending, curr, prev_nodes, cover) # Opt 2: materialize on pop
+    for c in sorted(active, key=ctx_cost.get, reverse=True):
+      s = L - ctx_cost[c]
+      whole[c][s] = step_whole(curr[c], whole, s)
+      if c not in U:
+        for pc in cover[c]:
+          joint[pc][s] = step_joint(prev_nodes[pc], joint, whole, U, s)
+    if total_novel(whole, joint, cover, root, L) >= target:
+      return whole, joint, L
+```
 
 ---
 

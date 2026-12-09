@@ -10,7 +10,9 @@
   align: (left + horizon, left + horizon),
   [
     ```python
-    def draw(state, size, cursor, rng):
+    def draw(
+      state: State, size: int, cursor: Cursor, rng: Rng
+    ) -> AST:
       # 1. Materialize & pick feasible production
       branches = list(feasible_branches(state, size))
       b = pick(branches, cursor, rng)
@@ -354,7 +356,10 @@
   align: (left + horizon, left + horizon),
   [
     ```python
-    def pick_branch(candidates, rng):
+    def pick_branch(
+      candidates: Callable[[], Iterator[Branch]],
+      rng: Rng,
+    ) -> Branch:
       # Pass 1: total weight (no list allocation)
       total = sum(weight(b) for b in candidates())
       target = rng.randrange(total)

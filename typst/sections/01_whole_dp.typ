@@ -308,7 +308,9 @@ $
   align: (left + horizon, left + horizon),
   [
     ```python
-    def count_whole(egraph, root, L):
+    def count_whole(
+      egraph: EGraph, root: Id, L: int
+    ) -> dict[Id, Hist]:
       min_sz = compute_min_sizes(egraph)
       budget = top_down_budgets(egraph, root, min_sz, L)
       whole = defaultdict(dict)

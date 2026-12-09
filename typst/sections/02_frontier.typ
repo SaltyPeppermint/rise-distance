@@ -278,7 +278,12 @@ To count $"joint"(c, p c, s)$, we find which `curr` e-nodes can build terms that
   align: (left + horizon, left + horizon),
   [
     ```python
-    def match_fixpoint(curr, prev_idx):
+    def match_fixpoint(
+      curr: EGraph, prev_idx: dict[ENode, PrevId]
+    ) -> tuple[
+      dict[tuple[Id, PrevId], set[Match]],
+      dict[Id, set[PrevId]],
+    ]:
       cover = defaultdict(set)    # c -> {pc}
       matches = defaultdict(set)  # (c, pc) -> {(n, pcs)}
       changed = True
@@ -327,7 +332,9 @@ To count $"joint"(c, p c, s)$, we find which `curr` e-nodes can build terms that
 == Naive Frontier Algorithm
 
 ```python
-def naive_frontier(prev, curr, root, target):
+def naive_frontier(
+  prev: EGraph, curr: EGraph, root: Id, target: int
+) -> tuple[dict[Id, Hist], dict[tuple[Id, PrevId], Hist], int]:
   # 1. Eager global index + match fixpoint
   prev_idx = {n: pc for pc in prev for n in prev[pc]}
   matches, cover = match_fixpoint(curr, prev_idx)
