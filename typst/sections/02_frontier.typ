@@ -270,71 +270,44 @@ To count $"joint"(c, p c, s)$, we find which `curr` e-nodes can build terms that
 
 ---
 
-== Match Fixpoint: Pseudocode & Worked Trace
+== Match Fixpoint: Pseudocode
 
-#grid(
-  columns: (1.16fr, 0.84fr),
-  column-gutter: 14pt,
-  align: (left + horizon, left + horizon),
-  [
-    ```python
-    def match_fixpoint(
-      curr: EGraph, prev_idx: dict[ENode, PrevId]
-    ) -> tuple[
-      dict[tuple[Id, PrevId], set[Match]],
-      dict[Id, set[PrevId]],
-    ]:
-      cover = defaultdict(set)    # c -> {pc}
-      matches = defaultdict(set)  # (c, pc) -> {(n, pcs)}
-      changed = True
-      while changed:
-        changed = False
-        for c in curr.classes:
-          for n in curr[c]:
-            child_covers = [cover[ch] for ch in n.children]
-            for pcs in product(*child_covers):
-              pc = prev_idx.get(n.with_children(pcs))
-              if pc is None: continue
-              if (n, pcs) not in matches[c, pc]:
-                matches[c, pc].add((n, pcs))
-                cover[c].add(pc)
-                changed = True
-      return matches, cover
-    ```
-  ],
-  [
-    #pause
-    #callout(
-      title: "Trace: Add(a, b) after union(a, b)",
-      color: teal,
-      bg: teal-light,
-    )[
-      - *Pass 1 (leaves):* `a` $arrow$ `A_p`, `b` $arrow$ `B_p` \
-        `cover[M] = {A_p, B_p}` (`product()` yields `()`)
-      - *Pass 2 (internal):* `Add(M, M)` tests `{A_p, B_p} × {A_p, B_p}`; only `Add(A_p, B_p)` $arrow$ `R_p` hits `prev_idx` \
-        `cover[R] = {R_p}`
-      - *Pass 3:* no new matches $arrow$ *terminates*.
-    ]
-    #pause
-    #v(6pt)
-    #callout(
-      title: "Cost (Motivating Opt 2)",
-      color: rose,
-      bg: rose-light,
-    )[
-      Requires hashing *all* `prev` e-nodes upfront and scanning Cartesian products across the whole graph.
-    ]
-  ],
-)
+```python
+def match_fixpoint(curr: EGraph, prev_idx: dict[ENode, PrevId]):
+  cover = defaultdict(set)    # c -> {pc}
+  matches = defaultdict(set)  # (c, pc) -> {(n, pcs)}
+  changed = True
+  while changed:
+    changed = False
+    for c in curr.classes:
+      for n in curr[c]:
+        child_covers = [cover[ch] for ch in n.children]
+        for pcs in product(*child_covers):
+          pc = prev_idx.get(n.with_children(pcs))
+          if pc is None: continue
+          if (n, pcs) not in matches[c, pc]:
+            matches[c, pc].add((n, pcs))
+            cover[c].add(pc)
+            changed = True
+  return matches, cover
+```
+
+#pause
+#v(6pt)
+#callout(
+  title: "Cost (Motivating Opt 2)",
+  color: rose,
+  bg: rose-light,
+)[
+  Requires hashing *all* `prev` e-nodes upfront and scanning Cartesian products across the whole graph.
+]
 
 ---
 
 == Naive Frontier Algorithm
 
 ```python
-def naive_frontier(
-  prev: EGraph, curr: EGraph, root: Id, target: int
-) -> tuple[dict[Id, Hist], dict[tuple[Id, PrevId], Hist], int]:
+def naive_frontier(prev: EGraph, curr: EGraph, root: Id, target: int):
   # 1. Eager global index + match fixpoint
   prev_idx = {n: pc for pc in prev for n in prev[pc]}
   matches, cover = match_fixpoint(curr, prev_idx)

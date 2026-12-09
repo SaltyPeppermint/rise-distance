@@ -224,10 +224,9 @@ Resumable A\* from `root` with path cost $g(c) = "ctx_cost"(c)$ and heuristic $h
     #pause
     ```python
     def activate_up_to(
-      L: int,
-      heap: list[tuple[int, int, Id]],
+      L: int, heap: list[tuple[int, int, Id]],
       ctx_cost: dict[Id, int],
-    ) -> list[Id]:
+    ):
       newly_active = []
       while heap and heap[0][0] <= L:
         _, g, c = heappop(heap)
@@ -390,7 +389,7 @@ $
       prev: PrevSnapshot, curr: EGraph,
       prev_nodes: dict[PrevId, list[ENode]],
       cover: dict[Id, set[PrevId]],
-    ) -> None:
+    ):
       # Runs once when A* pops c (frees index list)
       for raw_id in pending.pop(c, []):
         node = curr.raw_nodes[raw_id]
@@ -498,7 +497,7 @@ $
     ```python
     def compute_unchanged(
       prev: PrevSnapshot, curr: EGraph
-    ) -> set[Id]:
+    ):
       changed = {
         c for c in reachable
         if prev_owners(c) != 1 or has_new_nodes(c)
@@ -539,9 +538,7 @@ $
 == Putting It Together: Optimized Frontier Analysis
 
 ```python
-def optimized_frontier(
-  prev: PrevSnapshot, curr: EGraph, root: Id, target: int
-) -> tuple[dict[Id, Hist], dict[PrevId, Hist], int]:
+def optimized_frontier(prev: PrevSnapshot, curr: EGraph, root: Id, target: int):
   U = compute_unchanged(prev, curr)           # Opt 3: skip joint & prev_nodes on U
   if root in U: return {}, {}, 0
   pending = prev_indices_by_class(prev, curr) # Opt 2: group prev indices lazily
