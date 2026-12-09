@@ -109,19 +109,19 @@ $
 == Size-Layered DP Transition (Convolution)
 
 *Shared DP table:*
-- Sparse histograms $"hist"(k)[s]$.
+- Sparse histograms $"hist"(x)[s]$.
 - Reused for `whole` & `joint`.
 
 #v(6pt)
 *Node count* at child budget $t = s - 1$:
 $
-  "count"(k_0, dots, k_(m-1); t) = ("hist"(k_0) * dots * "hist"(k_(m-1)))[t]
+  "count"(x_1, dots, x_k; t) = ("hist"(x_1) * dots * "hist"(x_k))[t]
 $
 where $*$ is *discrete histogram convolution*:
 $
   (A * B)[t] = sum_(a + b = t) A[a] dot B[b]
 $
-- Leaf ($m = 0$): $1$ iff $t = 0$.
+- Leaf ($k = 0$): $1$ iff $t = 0$.
 
 #grid(
   columns: (1.05fr, 0.95fr),

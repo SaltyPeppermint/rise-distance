@@ -77,6 +77,7 @@
     text(fill: navy, it),
   )
 
+  show raw.where(block: true): set text(size: 12pt)
   show raw.where(block: true): it => block(
     width: 100%,
     fill: rgb("#f8fafc"),

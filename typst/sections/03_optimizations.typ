@@ -372,17 +372,19 @@ $
 
 #v(4pt)
 #grid(
-  columns: (1.05fr, 0.95fr),
+  columns: (1.14fr, 0.86fr),
   column-gutter: 14pt,
   align: (left + horizon, left + horizon),
   [
     ```python
-    def on_activate(c, pending):
+    def on_activate(c, pending, curr, prev_nodes, cover):
       # Runs once when A* pops c (frees index list)
-      for idx in pending.pop(c, []):
-        node = raw_nodes[idx]
+      for raw_id in pending.pop(c, []):
+        node = curr.raw_nodes[raw_id]
         if is_live_in(node, curr[c]):
-          prev_nodes[prev_class(idx)].append(node)
+          pc = prev_class(raw_id)
+          prev_nodes[pc].append(node)
+          cover[c].add(pc)
     ```
   ],
   [
@@ -522,8 +524,8 @@ $
 == Putting It Together: Optimized Frontier Analysis
 
 #grid(
-  columns: (1.28fr, 0.72fr),
-  column-gutter: 14pt,
+  columns: (1.36fr, 0.64fr),
+  column-gutter: 12pt,
   align: (left + horizon, left + horizon),
   [
     ```python
@@ -533,18 +535,22 @@ $
       pending = prev_indices_by_class(prev, curr)   # Opt 2
       min_sz = compute_min_sizes(curr)
       heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
+      whole, joint = defaultdict(dict), defaultdict(dict)
+      prev_nodes, cover = defaultdict(list), defaultdict(set)
       for L in count(min_sz[root]):
         for c in activate_up_to(L, heap, ctx_cost): # Opt 1
           active.append(c)
           if c not in U:                            # Opt 3
-            on_activate(c, pending)                 # Opt 2
+            on_activate(c, pending, curr, prev_nodes, cover)
         for c in sorted(active, key=ctx_cost.get, reverse=True):
           s = L - ctx_cost[c]                       # Opt 1
-          whole[c][s] = step_whole(c, s)
+          whole[c][s] = step_whole(curr[c], whole, s)
           if c not in U:                            # Opt 3
-            for pc in prev_classes(c):
-              joint[pc][s] = step_joint(pc, s, whole, U)
-        if total_novel(root, L) >= target:
+            for pc in cover[c]:
+              joint[pc][s] = step_joint(
+                prev_nodes[pc], joint, whole, U, s
+              )
+        if total_novel(whole, joint, cover, root, L) >= target:
           return whole, joint, L
     ```
   ],

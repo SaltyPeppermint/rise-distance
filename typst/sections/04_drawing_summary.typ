@@ -274,7 +274,7 @@
       edge-stroke: 1pt + slate,
       node(
         (0, 0),
-        [Depth 1: `[b₁, b₂, ..., bₘ]` ($O((|"prev"(c)|+1)^k)$)],
+        [Depth 1: `[b₁, b₂, ..., bₘ]` ($O((|"cover"[c]|+1)^k)$)],
         fill: rose-light,
         stroke: 1pt + rose,
         corner-radius: 4pt,
@@ -305,7 +305,7 @@
   ],
   [
     #pause
-    *Goal: \ Stream In Place Keep Only the Selected Branch*
+    *Goal: \ Stream In Place: Keep Only the Selected Branch*
     #v(4pt)
     #diagram(
       spacing: (10mm, 8.5mm),
