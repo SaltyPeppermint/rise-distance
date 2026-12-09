@@ -349,17 +349,6 @@ def naive_frontier(
       return whole, joint, s
 ```
 
-#pause
-#v(6pt)
-#callout(
-  title: "Worked Example 2: Add(a, b) after union(a, b)",
-  color: teal,
-  bg: teal-light,
-)[
-  `M (s=1)`: `whole=2`, `joint={A_p:1, B_p:1}` $arrow$ `novel=0` #h(16pt)
-  `R (s=3)`: `whole=4`, `joint={R_p:1}` $arrow$ *`novel=3`*.
-]
-
 ---
 
 == Three Memory Bottlenecks of the Baseline
