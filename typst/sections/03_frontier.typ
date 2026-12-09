@@ -308,47 +308,48 @@ def match_fixpoint(curr: EGraph, prev_idx: dict[ENode, PrevId]):
 
 ```python
 def naive_frontier(prev: EGraph, curr: EGraph, root: Id, target: int):
-  # 1. Eager global index + match fixpoint
   prev_idx = {n: pc for pc in prev for n in prev[pc]}
   matches, cover = match_fixpoint(curr, prev_idx)
+  min_sz = compute_min_sizes(curr)
+  heap, ctx_cost, active = [(min_sz[root], 0, root)], {}, []
   whole, joint = defaultdict(dict), defaultdict(dict)
-  # 2. Eagerly count EVERY class at EVERY size
-  for s in count(1):
-    for c in curr.classes:
+  for L in count(min_sz[root]):
+    active.extend(activate_up_to(L, heap, ctx_cost)) # Opt 1: A* activation
+    for c in sorted(active, key=ctx_cost.get, reverse=True):
+      s = L - ctx_cost[c]
       whole[c][s] = step_whole(curr[c], whole, s)
       for pc in cover[c]:
         joint[c, pc][s] = step_joint(matches[c, pc], joint, s)
-    if total_novel(whole, joint, cover, root, s) >= target:
-      return whole, joint, s
+    if total_novel(whole, joint, cover, root, L) >= target:
+      return whole, joint, L
 ```
+
+#pause
+#v(6pt)
+#callout(color: teal, bg: teal-light)[
+  *Shared Opt 1:* A\* activation works the same way for frontier counting. Both `whole` and `joint` step in the same decreasing-`ctx_cost` pass.
+]
 
 ---
 
-== Three Memory Bottlenecks of the Baseline
+== Frontier-Specific Memory Bottlenecks
 
-#v(6pt)
-#callout(
-  title: "1. Eager, Unscoped DP  →  Opt 1",
-  color: rose,
-  bg: rose-light,
-)[
-  Computes `whole` and `joint` for *every* class at *every* size up to $s^*$, including unreachable classes and subterms too large to fit under `root`.
-]
-#pause
+With Opt 1 in place, two frontier-specific bottlenecks remain:
+
 #v(8pt)
 #callout(
-  title: "2. Eager prev Indexing & Match Fixpoint  →  Opt 2",
+  title: "1. Eager prev Indexing & Match Fixpoint  →  Opt 2",
   color: rose,
   bg: rose-light,
 )[
-  Hashes *all* `prev` e-nodes upfront and scans Cartesian products over `cover` across the entire graph, even for classes never visited.
+  Clones `prev`, hashes all `prev` e-nodes upfront, and scans Cartesian products over `cover` for all classes, including ones A\* never visits.
 ]
 #pause
-#v(8pt)
+#v(10pt)
 #callout(
-  title: "3. Duplicate Work on Unchanged Subgraphs  →  Opt 3",
+  title: "2. Duplicate Work on Unchanged Subgraphs  →  Opt 3",
   color: rose,
   bg: rose-light,
 )[
-  Stores `whole`, `joint`, and `prev` matches for subgraphs that did not change between `prev` and `curr`, where `novel` is identically $0$.
+  Stores `whole`, `joint`, and `prev` matches for unchanged subgraphs where `novel` is always $0$.
 ]

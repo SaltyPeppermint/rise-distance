@@ -14,6 +14,7 @@
 #title-slide()
 
 #include "sections/01_whole_dp.typ"
-#include "sections/02_frontier.typ"
-#include "sections/03_optimizations.typ"
-#include "sections/04_drawing_summary.typ"
+#include "sections/02_generic_opt.typ"
+#include "sections/03_frontier.typ"
+#include "sections/04_frontier_opt.typ"
+#include "sections/05_drawing_summary.typ"
