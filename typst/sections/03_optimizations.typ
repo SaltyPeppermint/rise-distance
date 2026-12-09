@@ -349,6 +349,10 @@ Resumable A\* from `root` with path cost $g(c) = "ctx_cost"(c)$ and heuristic $h
         } else { white }
       },
       table.header([], [*Naive*], [*Opt 2*]),
+      [*`prev` storage*],
+      [Full `EGraph` clone],
+      [`PrevSnapshot` (`4 B/node` owner array)],
+
       [*Upfront work*],
       [Hash all `prev` e-nodes + `(c, pc)` fixpoint],
       [Group `prev` indices by `curr.find(pc)`],
@@ -382,7 +386,8 @@ $
   [
     ```python
     def on_activate(
-      c: Id, pending: dict[Id, list[int]], curr: EGraph,
+      c: Id, pending: dict[Id, list[int]],
+      prev: PrevSnapshot, curr: EGraph,
       prev_nodes: dict[PrevId, list[ENode]],
       cover: dict[Id, set[PrevId]],
     ) -> None:
@@ -390,14 +395,14 @@ $
       for raw_id in pending.pop(c, []):
         node = curr.raw_nodes[raw_id]
         if is_live_in(node, curr[c]):
-          pc = prev_class(raw_id)
+          pc = prev.find(raw_id)
           prev_nodes[pc].append(node)
           cover[c].add(pc)
     ```
   ],
   [
     #pause
-    - *Upfront grouping:* group `prev` node indices by `curr` class#footnote[`prev` e-nodes occupy the prefix of the raw node list. Materialized lists are sorted and deduped.].
+    - *Compact `PrevSnapshot` + grouping:* group `prev` node indices by `curr` class#footnote[`PrevSnapshot` stores only `raw_id -> prev owner` (`4 B/node`); `prev` e-nodes live in `curr`'s append-only raw-node prefix. Materialized lists are sorted and deduped.].
     - *Lazy:* materialize `prev` e-nodes *only* on first A\* activation.
     - *Liveness filter:* keep only nodes still in `curr[c]`#footnote[Pruning analyses (e.g. constant folding `(* x 0) -> 0`) can drop `prev` non-leaves, so `prev` $cancel(subset.eq)$ `curr`. Binary search in sorted `curr[c]` prevents $"joint" > "whole"$ underflow.].
   ],
@@ -492,7 +497,7 @@ $
   [
     ```python
     def compute_unchanged(
-      prev: EGraph, curr: EGraph
+      prev: PrevSnapshot, curr: EGraph
     ) -> set[Id]:
       changed = {
         c for c in reachable
@@ -535,7 +540,7 @@ $
 
 ```python
 def optimized_frontier(
-  prev: EGraph, curr: EGraph, root: Id, target: int
+  prev: PrevSnapshot, curr: EGraph, root: Id, target: int
 ) -> tuple[dict[Id, Hist], dict[PrevId, Hist], int]:
   U = compute_unchanged(prev, curr)           # Opt 3: skip joint & prev_nodes on U
   if root in U: return {}, {}, 0
@@ -548,7 +553,7 @@ def optimized_frontier(
     for c in activate_up_to(L, heap, ctx_cost): # Opt 1: A* pops only needed (c, s)
       active.append(c)
       if c not in U:
-        on_activate(c, pending, curr, prev_nodes, cover) # Opt 2: materialize on pop
+        on_activate(c, pending, prev, curr, prev_nodes, cover) # Opt 2: materialize
     for c in sorted(active, key=ctx_cost.get, reverse=True):
       s = L - ctx_cost[c]
       whole[c][s] = step_whole(curr[c], whole, s)
