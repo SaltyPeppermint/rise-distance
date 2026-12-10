@@ -1,6 +1,7 @@
 """Altair plots for guided success and guided-vs-brute-force peak-memory comparisons."""
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from typing import Literal
 
@@ -582,29 +583,56 @@ def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
     ).properties(title=_title("Pairwise solved", meta, pooled=False))
 
 
+def _log_ticks(lo: float, hi: float) -> list[float]:
+    """3–5 evenly spaced major ticks on a log10 axis, avoiding minor-grid clutter."""
+    decades = range(math.floor(math.log10(lo)), math.floor(math.log10(hi)) + 1)
+    ticks = [m * 10**d for d in decades for m in (1, 3) if lo <= m * 10**d <= hi]
+    return ticks if len(ticks) <= 5 else [10**d for d in decades if lo <= 10**d <= hi]
+
+
 def _measure_panel(
     full: pl.DataFrame,
     axis_title: str,
     title: str,
+    value_format: str,
     meta: Meta,
 ) -> alt.Chart | alt.VConcatChart:
-    """One `search_effort` subplot over power-of-two buckets, stacked by policy."""
+    """One `search_effort` step-ECDF subplot, stacked by policy."""
     unit = _pairs(meta)
-    y_max = _max_val(full, "count")
+    x_lo = float(full.select(pl.col("value").min()).item() or 1.0)
+    x_hi = _max_val(full, "value")
+    if x_hi <= x_lo:
+        x_hi = x_lo * 2
+    # Add a small right margin on the log axis so timeout jumps at x_hi don't sit on the border.
+    x_domain_hi = x_hi * (x_hi / x_lo) ** 0.04
+    ticks = _log_ticks(x_lo, x_hi)
 
     def section(policy: str, first: bool, last: bool) -> alt.Chart:
         return (
-            alt.Chart(full.filter(pl.col("search_policy") == policy), mark="bar")
+            alt.Chart(
+                full.filter(pl.col("search_policy") == policy),
+                mark=alt.MarkDef(type="line", interpolate="step-after", strokeWidth=2),
+            )
             .encode(
-                x=_pow2_x(full, axis_title if last else None),
-                xOffset=alt.XOffset("measure:N", sort=list(MEASURE_ORDER)),
-                y=alt.Y("count:Q", title=unit, scale=alt.Scale(domain=[0, y_max])),
+                x=alt.X(
+                    "value:Q",
+                    title=axis_title if last else None,
+                    scale=alt.Scale(type="log", nice=False, domain=[x_lo, x_domain_hi]),
+                    axis=alt.Axis(values=ticks),
+                ),
+                y=alt.Y(
+                    "share:Q",
+                    title="planned pairs",
+                    scale=alt.Scale(domain=[0, 1]),
+                    axis=alt.Axis(format="%"),
+                ),
                 color=_ordered_color("measure:N", MEASURE_ORDER, MEASURE_COLORS),
                 **_grid(meta, col_labels=first),
                 tooltip=[
                     *GRID_TOOLTIP,
                     "measure:N",
-                    alt.Tooltip("range:O", title=axis_title),
+                    alt.Tooltip("value:Q", format=value_format, title=title),
+                    alt.Tooltip("share:Q", format=".1%", title="share of planned pairs"),
                     alt.Tooltip("count:Q", title=unit),
                 ],
             )
@@ -615,16 +643,16 @@ def _measure_panel(
 
 
 def search_effort(effort: dict[str, pl.DataFrame], meta: Meta) -> alt.HConcatChart:
-    """Attempts, search-tree depth, and wall time side by side."""
+    """Step-ECDFs of attempts, search-tree depth, and wall time side by side."""
     panels = (
-        ("attempts", "attempts", "attempts"),
-        ("depth", "search-tree depth", "search depth"),
-        ("time", "wall time (s)", "wall time"),
+        ("attempts", "attempts (log)", "attempts", ".0f"),
+        ("depth", "search-tree depth (log)", "search depth", ".0f"),
+        ("time", "wall time (s, log)", "wall time", ".1f"),
     )
     return alt.hconcat(
         *(
-            _measure_panel(effort[key], axis_title, title, meta)
-            for key, axis_title, title in panels
+            _measure_panel(effort[key], axis_title, title, value_format, meta)
+            for key, axis_title, title, value_format in panels
         ),
         spacing=24,
     ).properties(title=_title("Search effort", meta))

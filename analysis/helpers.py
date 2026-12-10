@@ -516,15 +516,63 @@ def _pow2_counts(frame: pl.DataFrame, value: str, group_cols: Sequence[str]) -> 
     )
 
 
+def _ecdf(frame: pl.DataFrame, value: str) -> pl.DataFrame:
+    """Step-ECDF coordinates per grid cell and measure, normalized by planned pairs."""
+    group = (*GROUP, "measure")
+    steps = (
+        frame.filter(pl.col(value) > 0)
+        .group_by(*group, pl.col(value).cast(pl.Float64).alias("value"))
+        .agg(pl.len().alias("n"), pl.first("planned"))
+        .sort(*group, "value")
+        .with_columns(pl.col("n").cum_sum().over(group).alias("count"))
+        .with_columns((pl.col("count") / pl.col("planned")).alias("share"))
+        .select(*group, "value", "count", "share")
+    )
+    if steps.is_empty():
+        return steps
+    x_lo, x_hi = (
+        float(v)
+        for v in steps.select(
+            pl.col("value").min().alias("lo"), pl.col("value").max().alias("hi")
+        ).row(0)
+    )
+    bounds = steps.group_by(group).agg(
+        pl.col("value").min().alias("first"),
+        pl.col("value").max().alias("last"),
+        pl.col("count").max(),
+        pl.col("share").max(),
+    )
+    # Start series that begin after x_lo at 0, and extend plateaus to x_hi.
+    starts = bounds.filter(pl.col("first") > x_lo).select(
+        *group,
+        pl.lit(x_lo).alias("value"),
+        pl.lit(0, dtype=steps.schema["count"]).alias("count"),
+        pl.lit(0.0).alias("share"),
+    )
+    ends = bounds.filter(pl.col("last") < x_hi).select(
+        *group, pl.lit(x_hi).alias("value"), "count", "share"
+    )
+    # Draw `first success` after `whole search` so it stays visible where curves overlap.
+    return pl.concat([starts, steps, ends]).sort(
+        *GROUP, pl.col("measure") == MEASURE_ORDER[0], "value"
+    )
+
+
 def search_effort(frame: pl.DataFrame) -> dict[str, pl.DataFrame]:
-    """Power-of-two bucket counts per grid cell for attempts, depth, and wall time."""
-    result = {}
-    for name, measures in MEASURES.items():
-        values = frame.unpivot(
-            index=GROUP, on=list(measures), variable_name="measure", value_name=name
-        ).with_columns(pl.col("measure").replace_strict(measures))
-        result[name] = _pow2_counts(values, name, (*GROUP, "measure"))
-    return result
+    """Step-ECDFs per grid cell for attempts, depth, and wall time."""
+    with_planned = frame.with_columns(pl.len().over(GROUP).alias("planned"))
+    return {
+        name: _ecdf(
+            with_planned.unpivot(
+                index=(*GROUP, "planned"),
+                on=list(measures),
+                variable_name="measure",
+                value_name=name,
+            ).with_columns(pl.col("measure").replace_strict(measures)),
+            name,
+        )
+        for name, measures in MEASURES.items()
+    }
 
 
 def sampling_overhead(runs: Sequence[Run]) -> tuple[pl.DataFrame, pl.DataFrame]:
