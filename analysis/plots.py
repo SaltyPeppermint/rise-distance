@@ -400,7 +400,6 @@ def _pairwise_matrix(
     peak = _max_val(diff, field)
     cutoff = (floor + peak) / 2
 
-    data = diff
     if lower_triangle:
 
         def rank(prefix: str) -> pl.Expr:
@@ -409,7 +408,9 @@ def _pairwise_matrix(
                 + pl.col(f"{prefix}_sample_region").replace_strict(region_rank)
             ) * len(order) + pl.col(f"{prefix}_short").replace_strict(short_rank)
 
-        data = diff.filter(rank("row") > rank("col"))
+        data = diff.with_columns((rank("row") > rank("col")).alias("_show"))
+    else:
+        data = diff.with_columns(pl.lit(True).alias("_show"))
 
     cell_step = 26
     inner_gap = 6
@@ -457,16 +458,20 @@ def _pairwise_matrix(
             (pl.col("row_search_policy") == row_policy)
             & (pl.col("col_search_policy") == col_policy)
         )
-        if subset.is_empty():
+        if not subset["_show"].any():
             return alt.Chart(mark=alt.MarkDef(type="rect", opacity=0)).properties(
                 width=group_span, height=group_span
             )
         y_axis = matrix_axis() if first_col_group else None
         x_axis = matrix_axis(label_angle=-90) if last_row_group else None
-        base = alt.Chart().encode(
-            x=alt.X("col_short:N", sort=order, scale=alt.Scale(domain=order), axis=x_axis),
-            y=alt.Y("row_short:N", sort=order, scale=alt.Scale(domain=order), axis=y_axis),
-            tooltip=tooltip,
+        base = (
+            alt.Chart()
+            .transform_filter(alt.datum._show)
+            .encode(
+                x=alt.X("col_short:N", sort=order, scale=alt.Scale(domain=order), axis=x_axis),
+                y=alt.Y("row_short:N", sort=order, scale=alt.Scale(domain=order), axis=y_axis),
+                tooltip=tooltip,
+            )
         )
         cells = base.properties(mark="rect").encode(color=color)
         labels = base.properties(mark=alt.MarkDef(type="text", fontSize=9)).encode(
