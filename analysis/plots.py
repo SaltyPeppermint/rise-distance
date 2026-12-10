@@ -394,37 +394,39 @@ def _pairwise_matrix(
     meta: Meta,
     *,
     field: str,
-    scheme: Literal["blues", "reds"],
+    scheme: Literal["viridis", "inferno"],
     legend_title: str,
     title: str,
     lower_triangle: bool = False,
-) -> alt.ConcatChart:
+) -> alt.ConcatChart | alt.FacetChart | alt.Chart:
     """Policy × sample_region heatmap over `pairwise_solved`."""
     policies, regions, order = meta.policies, meta.regions, meta.shorts
     policy_rank = {p: i for i, p in enumerate(policies)}
     region_rank = {r: i for i, r in enumerate(regions)}
     short_rank = {short: i for i, short in enumerate(order)}
+    floor = float(diff.select(pl.col(field).min()).item() or 0.0)
     peak = _max_val(diff, field)
-    cutoff = peak / 2
+    cutoff = (floor + peak) / 2
+
+    data = diff
+    if lower_triangle:
+
+        def rank(prefix: str) -> pl.Expr:
+            return (
+                pl.col(f"{prefix}_search_policy").replace_strict(policy_rank) * len(regions)
+                + pl.col(f"{prefix}_sample_region").replace_strict(region_rank)
+            ) * len(order) + pl.col(f"{prefix}_short").replace_strict(short_rank)
+
+        data = diff.filter(rank("row") > rank("col"))
 
     cell_step = 26
     inner_gap = 6
     outer_gap = 14
     group_span = len(regions) * len(order) * cell_step + (len(regions) - 1) * inner_gap
 
-    def matrix_axis(
-        title: str,
-        *,
-        label_angle: float | None = None,
-        y_title: bool = False,
-    ) -> alt.Axis:
+    def matrix_axis(*, label_angle: float | None = None) -> alt.Axis:
         return alt.Axis(
-            title=title,
-            titleFontWeight="normal",
-            titleAngle=0,
-            titleAlign="right" if y_title else "center",
-            titleBaseline="middle" if y_title else "top",
-            titlePadding=6,
+            title=None,
             labelAngle=label_angle if label_angle is not None else alt.Undefined,
             labelLimit=0,
             labelFontSize=9,
@@ -448,50 +450,9 @@ def _pairwise_matrix(
     color = alt.Color(
         f"{field}:Q",
         title=legend_title,
-        scale=alt.Scale(scheme=scheme, domain=[0, peak]),
-        legend=alt.Legend(gradientLength=140, format=".0%"),
+        scale=alt.Scale(scheme=scheme, domain=[floor, peak]),
+        legend=alt.Legend(gradientLength=140, format=".0%", values=[floor, cutoff, peak]),
     )
-
-    def block(
-        row_policy: str,
-        row_region: str,
-        col_policy: str,
-        col_region: str,
-        *,
-        first_col: bool,
-        last_row: bool,
-    ) -> alt.LayerChart | alt.FacetChart:
-        y_axis = matrix_axis(title=row_region, y_title=True) if first_col else None
-        x_axis = matrix_axis(title=col_region, label_angle=-90) if last_row else None
-        subset = diff.filter(
-            (pl.col("row_search_policy") == row_policy)
-            & (pl.col("row_sample_region") == row_region)
-            & (pl.col("col_search_policy") == col_policy)
-            & (pl.col("col_sample_region") == col_region)
-        )
-        if lower_triangle:
-            row_key = (policy_rank[row_policy], region_rank[row_region])
-            col_key = (policy_rank[col_policy], region_rank[col_region])
-            if row_key < col_key:
-                subset = subset.clear()
-            elif row_key == col_key:
-                subset = subset.filter(
-                    pl.col("row_short").replace_strict(short_rank)
-                    > pl.col("col_short").replace_strict(short_rank)
-                )
-        base = alt.Chart(subset).encode(
-            x=alt.X("col_short:N", sort=order, scale=alt.Scale(domain=order), axis=x_axis),
-            y=alt.Y("row_short:N", sort=order, scale=alt.Scale(domain=order), axis=y_axis),
-            tooltip=tooltip,
-        )
-        cells = base.properties(mark="rect").encode(color=color)
-        labels = base.properties(mark=alt.MarkDef(type="text", fontSize=9)).encode(
-            text=alt.Text(f"{field}:Q", format=".0%"),
-            color=alt.condition(alt.datum[field] > cutoff, alt.value("white"), alt.value("#333")),
-        )
-        return alt.layer(cells, labels).properties(
-            width=alt.Step(cell_step), height=alt.Step(cell_step)
-        )
 
     def policy_block(
         row_policy: str,
@@ -499,20 +460,57 @@ def _pairwise_matrix(
         *,
         first_col_group: bool,
         last_row_group: bool,
-    ) -> alt.ConcatChart:
-        sub_blocks = (
-            block(
-                row_policy,
-                rr,
-                col_policy,
-                cr,
-                first_col=first_col_group and ci == 0,
-                last_row=last_row_group and ri == len(regions) - 1,
-            )
-            for ri, rr in enumerate(regions)
-            for ci, cr in enumerate(regions)
+    ) -> alt.FacetChart | alt.Chart:
+        subset = data.filter(
+            (pl.col("row_search_policy") == row_policy)
+            & (pl.col("col_search_policy") == col_policy)
         )
-        return alt.concat(*sub_blocks, columns=len(regions), spacing=inner_gap)
+        if subset.is_empty():
+            return alt.Chart(mark=alt.MarkDef(type="rect", opacity=0)).properties(
+                width=group_span, height=group_span
+            )
+        y_axis = matrix_axis() if first_col_group else None
+        x_axis = matrix_axis(label_angle=-90) if last_row_group else None
+        base = alt.Chart().encode(
+            x=alt.X("col_short:N", sort=order, scale=alt.Scale(domain=order), axis=x_axis),
+            y=alt.Y("row_short:N", sort=order, scale=alt.Scale(domain=order), axis=y_axis),
+            tooltip=tooltip,
+        )
+        cells = base.properties(mark="rect").encode(color=color)
+        labels = base.properties(mark=alt.MarkDef(type="text", fontSize=9)).encode(
+            text=alt.Text(f"{field}:Q", format=".0%"),
+            color=alt.condition(alt.datum[field] < cutoff, alt.value("white"), alt.value("#333")),
+        )
+        row_header = alt.Header(
+            title=None,
+            labels=first_col_group,
+            labelOrient="left",
+            labelAngle=0,
+            labelAlign="right",
+            labelBaseline="middle",
+            labelFontSize=11,
+            labelPadding=6,
+        )
+        col_header = alt.Header(
+            title=None,
+            labels=last_row_group,
+            labelOrient="bottom",
+            labelAngle=0,
+            labelAlign="center",
+            labelBaseline="top",
+            labelFontSize=11,
+            labelPadding=6,
+        )
+        return (
+            alt.layer(cells, labels)
+            .properties(width=alt.Step(cell_step), height=alt.Step(cell_step))
+            .facet(
+                row=alt.Row("row_sample_region:N", sort=regions, header=row_header),
+                column=alt.Column("col_sample_region:N", sort=regions, header=col_header),
+                data=subset,
+                spacing=inner_gap,
+            )
+        )
 
     if len(policies) == 1:
         p = policies[0]
@@ -575,7 +573,7 @@ def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
             diff,
             meta,
             field="share_only_row",
-            scheme="blues",
+            scheme="viridis",
             legend_title="share won",
             title="rows solve, columns do not",
         ),
@@ -583,7 +581,7 @@ def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
             diff,
             meta,
             field="share_combined",
-            scheme="reds",
+            scheme="inferno",
             legend_title="share solved",
             title="combined: either row or column solves",
             lower_triangle=True,
