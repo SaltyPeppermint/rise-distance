@@ -181,40 +181,36 @@ def _pow2_x(counts: pl.DataFrame, title: str | None) -> alt.X:
     )
 
 
-def success_outcomes(
-    outcomes: pl.DataFrame, meta: Meta
-) -> alt.Chart | alt.VConcatChart | alt.FacetChart:
+def success_outcomes(outcomes: pl.DataFrame, meta: Meta) -> alt.Chart:
     """Distribution of paired success outcomes."""
-
-    def section(policy: str, first: bool, last: bool) -> alt.Chart:
-        sub = outcomes.filter(pl.col("search_policy") == policy)
-        return (
-            alt.Chart(sub, mark="bar")
-            .transform_calculate(
-                outcome_rank=f"indexof({json.dumps(OUTCOME_ORDER)}, datum.outcome)"
-            )
-            .encode(
-                x=alt.X(
-                    "share:Q",
-                    title="share of planned pairs" if last else None,
-                    scale=alt.Scale(domain=[0, 1]),
-                    axis=alt.Axis(format="%"),
-                ),
-                y=alt.Y("setting:N", sort=meta.settings),
-                color=_ordered_color("outcome:N", OUTCOME_ORDER, OUTCOME_COLORS),
-                order=alt.Order("outcome_rank:Q", sort="ascending"),
-                row=_region_row(meta),
-                tooltip=[
-                    *GRID_TOOLTIP,
-                    "outcome:N",
-                    "count:Q",
-                    alt.Tooltip("share:Q", format=".1%"),
-                ],
-            )
-            .properties(width=CELL_WIDTH * 2)
+    return (
+        alt.Chart(outcomes, mark="bar")
+        .transform_calculate(outcome_rank=f"indexof({json.dumps(OUTCOME_ORDER)}, datum.outcome)")
+        .encode(
+            x=alt.X(
+                "share:Q",
+                title="share of planned pairs",
+                scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format="%"),
+            ),
+            y=alt.Y("setting:N", sort=meta.settings),
+            color=_ordered_color("outcome:N", OUTCOME_ORDER, OUTCOME_COLORS),
+            order=alt.Order("outcome_rank:Q", sort="ascending"),
+            row=_region_row(meta),
+            column=(
+                alt.Column("search_policy:N", sort=meta.policies)
+                if len(meta.policies) > 1
+                else alt.Undefined
+            ),
+            tooltip=[
+                *GRID_TOOLTIP,
+                "outcome:N",
+                "count:Q",
+                alt.Tooltip("share:Q", format=".1%"),
+            ],
         )
-
-    return _by_policy(meta, "Paired outcomes", section)
+        .properties(width=CELL_WIDTH * 2, title=_title("Paired outcomes", meta))
+    )
 
 
 def search_outcomes(
@@ -291,10 +287,8 @@ def attempt_failures(
     return _by_policy(meta, "Failed attempts", section)
 
 
-def peak_memory(
-    memory: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
-) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
-    """Guided-vs-brute peak RSS scatter next to brute-force cost buckets by guided outcome."""
+def peak_memory(memory: tuple[pl.DataFrame, pl.DataFrame], meta: Meta) -> alt.VConcatChart:
+    """Guided-vs-brute peak RSS scatter above brute-force cost buckets by guided outcome."""
     comparison, binned = memory
     guided_scope = comparison["guided_peak_scope"][0]
     bounds = comparison.select(
@@ -378,7 +372,7 @@ def peak_memory(
     hist = _policy_stack(meta, hist_section).properties(
         title=_panel_title("brute-force peak RSS by guided outcome")
     )
-    return alt.hconcat(scatter, hist, spacing=24).properties(title=_title("Peak memory", meta))
+    return alt.vconcat(scatter, hist, spacing=24).properties(title=_title("Peak memory", meta))
 
 
 def _pairwise_matrix(
@@ -563,9 +557,9 @@ def _pairwise_matrix(
     )
 
 
-def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
-    """Pairwise solved differences next to combined solved shares, in policy × region blocks."""
-    return alt.hconcat(
+def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.VConcatChart:
+    """Pairwise solved differences above combined solved shares, in policy × region blocks."""
+    return alt.vconcat(
         _pairwise_matrix(
             diff,
             meta,
@@ -647,14 +641,14 @@ def _measure_panel(
     return _policy_stack(meta, section).properties(title=_panel_title(title))
 
 
-def search_effort(effort: dict[str, pl.DataFrame], meta: Meta) -> alt.HConcatChart:
-    """Step-ECDFs of attempts, search-tree depth, and wall time side by side."""
+def search_effort(effort: dict[str, pl.DataFrame], meta: Meta) -> alt.VConcatChart:
+    """Step-ECDFs of attempts, search-tree depth, and wall time stacked vertically."""
     panels = (
         ("attempts", "attempts (log)", "attempts", ".0f"),
         ("depth", "search-tree depth (log)", "search depth", ".0f"),
         ("time", "wall time (s, log)", "wall time", ".1f"),
     )
-    return alt.hconcat(
+    return alt.vconcat(
         *(
             _measure_panel(effort[key], axis_title, title, value_format, meta)
             for key, axis_title, title, value_format in panels
@@ -730,7 +724,7 @@ def sampling_overhead(overhead: tuple[pl.DataFrame, pl.DataFrame], meta: Meta) -
 
 def egraph_density(
     density: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
-) -> alt.HConcatChart | alt.Chart:
+) -> alt.VConcatChart | alt.Chart:
     """Guided success rate and paired `whole`-vs-`frontier` outcomes by root e-graph density."""
     rates, paired = density
     bin_order = rates.select("bin", "density_bin").unique().sort("bin")["density_bin"].to_list()
@@ -805,7 +799,7 @@ def egraph_density(
             height=CELL_HEIGHT + 30,
         )
     )
-    return alt.hconcat(
+    return alt.vconcat(
         rates_panel,
         paired_panel,
         spacing=24,
