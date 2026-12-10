@@ -87,6 +87,17 @@ ATTEMPT_SCHEMA = {
     "peak_rss": pl.Int64,
 }
 
+SAMPLE_META_DTYPES = {
+    "iters": pl.Int64,
+    "nodes": pl.Int64,
+    "classes": pl.Int64,
+    "eqsat_time": pl.Float64,
+    "final_live_heap": pl.Int64,
+    "peak_live_heap": pl.Int64,
+    "stop_reason": pl.String,
+    "peak_rss": pl.Int64,
+}
+
 # One row per `sample` used; a cached pool appears for every pair using it.
 EXPANSION_SCHEMA = {
     "start": pl.String,
@@ -102,29 +113,11 @@ EXPANSION_SCHEMA = {
     "wall_time": pl.Float64,
     "sample_tries": pl.Int64,
     "sample_killed_time": pl.Float64,
-    "iters": pl.Int64,
-    "nodes": pl.Int64,
-    "classes": pl.Int64,
-    "eqsat_time": pl.Float64,
-    "final_live_heap": pl.Int64,
-    "peak_live_heap": pl.Int64,
-    "stop_reason": pl.String,
-    "peak_rss": pl.Int64,
+    **SAMPLE_META_DTYPES,
 }
 
 # Meta of a `sample` that never reported.
-EMPTY_SAMPLE_META = dict.fromkeys(
-    [
-        "iters",
-        "nodes",
-        "classes",
-        "eqsat_time",
-        "final_live_heap",
-        "peak_live_heap",
-        "stop_reason",
-        "peak_rss",
-    ]
-)
+EMPTY_SAMPLE_META = dict.fromkeys(SAMPLE_META_DTYPES)
 
 # One row per pair.
 PAIR_SCHEMA = {

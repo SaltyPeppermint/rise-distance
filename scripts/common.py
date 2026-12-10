@@ -34,6 +34,9 @@ START_BIN = Path("target/release/start")
 SAMPLE_BIN = Path("target/release/sample")
 ATTEMPT_BIN = Path("target/release/attempt")
 
+# Seconds past a soft time budget before a child is killed.
+TIMEOUT_GRACE = 5.0
+
 
 # Where `log` writes: `RUN_LOG` captures a guided-search run's own logs; otherwise
 # `log` prints to stderr and mirrors to `EXPERIMENT_LOG`.
@@ -264,25 +267,29 @@ def _job_cgroup(root: Path, max_rss_bytes: int | None, cpu: int) -> Generator[Pa
             job_dir.rmdir()
 
 
+def _read_cgroup_stat(path: Path, key: str) -> int | None:
+    """Read an integer value for `key` from a space-separated cgroup stat/events file."""
+    for line in path.read_text().splitlines():
+        k, _, val = line.partition(" ")
+        if k == key:
+            return int(val)
+    return None
+
+
 def _cgroup_cpu_time(job_dir: Path) -> float:
     """Kernel-accounted CPU time (`cpu.stat` `usage_usec`) for `job_dir`, in seconds."""
-    for line in (job_dir / "cpu.stat").read_text().splitlines():
-        key, _, val = line.partition(" ")
-        if key == "usage_usec":
-            return int(val) / 1_000_000
-    raise RuntimeError(f"no usage_usec in {job_dir / 'cpu.stat'}")
+    stat_path = job_dir / "cpu.stat"
+    if (usec := _read_cgroup_stat(stat_path, "usage_usec")) is None:
+        raise RuntimeError(f"no usage_usec in {stat_path}")
+    return usec / 1_000_000
 
 
 def _cgroup_oom_killed(job_dir: Path) -> bool:
     """Whether the kernel's cgroup OOM killer killed a process in `job_dir`."""
     try:
-        for line in (job_dir / "memory.events").read_text().splitlines():
-            key, _, val = line.partition(" ")
-            if key == "oom_kill":
-                return int(val) > 0
+        return (_read_cgroup_stat(job_dir / "memory.events", "oom_kill") or 0) > 0
     except OSError, ValueError:
-        pass
-    return False
+        return False
 
 
 async def run_json_subprocess[T](

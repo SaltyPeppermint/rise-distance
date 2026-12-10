@@ -14,6 +14,7 @@ from common import (
     ATTEMPT_BIN,
     SAMPLE_BIN,
     START_BIN,
+    TIMEOUT_GRACE,
     PrioritySlot,
     SamplePolicy,
     cli_flags,
@@ -30,16 +31,10 @@ from schemes import (
     AttemptSummary,
 )
 
-# Seconds past `max_time` before a child (`start`, `sample`, or `attempt`) is killed.
-TIMEOUT_GRACE = 5.0
-
 
 class GenerateArgs(BaseModel):
     # So a misspelled key in `experiment.py` fails instead of being dropped.
     model_config = ConfigDict(extra="forbid")
-
-    # I/O
-    output: Path = Field(description="Output directory.")
 
     # Start terms
     starts: int = Field(gt=0, description="Number of start terms, spread uniformly over the sizes.")
@@ -147,10 +142,6 @@ class StartRow(TypedDict):
     start_retry: int
 
 
-class SampledRow(StartRow):
-    goals: list[str]
-
-
 class PairRow(StartRow):
     goal: str
 
@@ -218,7 +209,7 @@ async def run_start(
 
 async def run_samples(
     args: GenerateArgs, limit: PrioritySlot, flags: list[str], row: StartRow
-) -> SampledRow | None:
+) -> tuple[StartRow, list[str]] | None:
     """Draw goal samples from one start term's novel frontier."""
     cmd = [
         str(SAMPLE_BIN),
@@ -248,7 +239,7 @@ async def run_samples(
     if not records:
         log(f"WARNING: samples found nothing for start term {row['start']!r}")
         return None
-    return {**row, "goals": [s["expr"] for s in records[0]["samples"]]}
+    return row, [s["expr"] for s in records[0]["samples"]]
 
 
 async def run_attempt(
@@ -276,10 +267,9 @@ async def run_attempt(
     return {**pair, **measured.payload, "peak_rss": measured.peak_rss}
 
 
-async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
+async def generate(args: GenerateArgs, output: Path, limit: PrioritySlot) -> str:
     """Generate the problems into `output` and return a one-line summary."""
-    out = args.output
-    out.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     limits = args.limits
     flags = cli_flags(**limits)
     min_rss = parse_size(args.min_rss)
@@ -289,7 +279,7 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
     slots = [
         (size, index) for i, size in enumerate(sizes) for index in range(base + int(i < remainder))
     ]
-    log(f"Generating {len(slots)} start term(s) -> {out}")
+    log(f"Generating {len(slots)} start term(s) -> {output}")
     starts = await fan_out(lambda slot: run_start(args, limit, flags, slot), slots, "starts")
     # A kept slot's `start_retry` is how many kills it was redrawn past; the
     # slots that came back with nothing were killed past their last reseed (or
@@ -311,18 +301,7 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
     starts = list(unique.values())
 
     enriched = await fan_out(lambda s: run_samples(args, limit, flags, s), starts, "samples")
-    pairs: list[PairRow] = [
-        {
-            "start": row["start"],
-            "start_size": row["start_size"],
-            "start_draws": row["start_draws"],
-            "start_seed": row["start_seed"],
-            "start_retry": row["start_retry"],
-            "goal": goal,
-        }
-        for row in enriched
-        for goal in row["goals"]
-    ]
+    pairs: list[PairRow] = [{**row, "goal": goal} for row, goals in enriched for goal in goals]
 
     measured = await fan_out(lambda p: run_attempt(args, limit, flags, p), pairs, "attempt")
     dropped_killed = len(pairs) - len(measured)
@@ -337,8 +316,8 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
     problems = [row for rows in by_start.values() if len(rows) == args.goals for row in rows]
     dropped_partial = len(proven) - len(problems)
 
-    (out / "problems.json").write_text(json.dumps(problems, indent=2))
-    (out / "problem_args.json").write_text(
+    (output / "problems.json").write_text(json.dumps(problems, indent=2))
+    (output / "problem_args.json").write_text(
         json.dumps(
             {
                 "language": args.language,
@@ -355,5 +334,5 @@ async def generate(args: GenerateArgs, limit: PrioritySlot) -> str:
         f"Kept {len(problems)}/{len(pairs)} proven pair(s) across {kept_starts}/{len(starts)} "
         f"start term(s) at peak RSS >= {min_rss} bytes "
         f"({dropped_killed} killed, {dropped_unreached} unreached, {dropped_partial} partial-start dropped) "
-        f"-> {out / 'problems.json'}"
+        f"-> {output / 'problems.json'}"
     )

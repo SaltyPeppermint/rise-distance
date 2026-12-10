@@ -8,7 +8,6 @@ import asyncio
 import itertools
 import json
 import time
-from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -19,10 +18,11 @@ from typing import Literal
 import polars as pl
 from pydantic import Field, model_validator
 
-from baseline import check_baseline
+from baseline import ReplayArgs, check_baseline
 from common import (
     ATTEMPT_BIN,
     SAMPLE_BIN,
+    TIMEOUT_GRACE,
     Measured,
     Pair,
     PrioritySlot,
@@ -36,7 +36,6 @@ from common import (
     run_json_subprocess,
 )
 from errors import ArgTooLong, BinaryPanicked, MemoryKilled, TimeoutKilled
-from replay_args import ReplayArgs
 from schemes import (
     ATTEMPT_SCHEMA,
     EMPTY_SAMPLE_META,
@@ -52,9 +51,6 @@ SATURATED = "Saturated"
 # Attempt stop reasons whose node is never expanded.
 DEAD_ENDS = (SATURATED, "arg_too_long")
 
-# Seconds past `max_pair_time` before a child is killed.
-TIMEOUT_GRACE = 5.0
-
 # Written by `report_results`.
 RESULT_FILES = (
     "attempts.parquet",
@@ -68,10 +64,6 @@ RESULT_FILES = (
 class SearchPolicy(StrEnum):
     DFS = "dfs"
     BFS = "bfs"
-
-    @property
-    def frontier(self) -> type[SearchFrontier]:
-        return DfsFrontier if self is SearchPolicy.DFS else BfsFrontier
 
 
 class BackoffPolicy(StrEnum):
@@ -94,10 +86,6 @@ class SampleRegion(StrEnum):
 
 class SearchArgs(ReplayArgs):
     """`ReplayArgs` plus the flags of the search itself."""
-
-    output: Path = Field(
-        description="Run folder for `attempts.parquet`/`attempts.json`, created if missing."
-    )
 
     baseline: Path = Field(
         description="Baseline folder from `baseline.py`, matching this run's budget and pairs."
@@ -234,23 +222,38 @@ class Tries:
     killed_time: float = 0.0
 
 
+type ExpansionStatus = Literal[
+    "ok",
+    "empty_pool",
+    "no_novel_terms",
+    "out_of_memory",
+    "binary_panic",
+    "budget_exhausted",
+    "arg_too_long",
+]
+
+
 @dataclass(frozen=True)
 class Expansion:
     """A `sample` process's pool and cost."""
 
     children: tuple[Guide, ...]
-    status: Literal[
-        "ok",
-        "empty_pool",
-        "no_novel_terms",
-        "out_of_memory",
-        "binary_panic",
-        "budget_exhausted",
-        "arg_too_long",
-    ]
+    status: ExpansionStatus
     meta: dict[str, object]
     wall_time: float
     tries: Tries = field(default_factory=Tries)
+
+    @classmethod
+    def failed(
+        cls, status: ExpansionStatus, wall_time: float, tries: Tries | None = None
+    ) -> Expansion:
+        return cls(
+            (),
+            status,
+            dict(EMPTY_SAMPLE_META),
+            wall_time,
+            Tries() if tries is None else tries,
+        )
 
     @property
     def saturated(self) -> bool:
@@ -259,10 +262,9 @@ class Expansion:
 
 @dataclass
 class Budget:
-    """A pair's stop conditions. Pools drawn by other pairs are counted as if they had to be sampled."""
+    """A pair's time budget. Pools drawn by other pairs are counted as if they had to be sampled."""
 
     max_time: float | None
-    max_attempts: int | None
     spent: float = 0.0
 
     def charge(self, seconds: float) -> None:
@@ -285,11 +287,6 @@ class PairTrace:
     expansions: list[dict] = field(default_factory=list)
     drawn: set[str] = field(default_factory=set)
     stop_reason: str = "unstarted"
-
-    @property
-    def root_status(self) -> str:
-        """Status of the root expansion."""
-        return self.expansions[0]["status"] if self.expansions else "unstarted"
 
 
 # --------
@@ -378,7 +375,8 @@ async def draw_expansion(
         str(SAMPLE_BIN),
         *sample_flags,
         *cli_flags(
-            **{**args.limits, "max_iters": None},
+            max_nodes=args.max_nodes,
+            max_time=args.max_time,
             start=s_expr,
             n_samples=args.tree_width * args.guides_per_attempt,
             print_success_iters=True,
@@ -392,19 +390,17 @@ async def draw_expansion(
         )
     except ArgTooLong as too_long:
         log(f"WARNING: {too_long}")
-        return Expansion((), "arg_too_long", dict(EMPTY_SAMPLE_META), 0.0)
+        return Expansion.failed("arg_too_long", 0.0)
     except BinaryPanicked as panicked:
         log(panicked.warning_message)
-        return Expansion((), "binary_panic", dict(EMPTY_SAMPLE_META), panicked.wall_time, tries)
+        return Expansion.failed("binary_panic", panicked.wall_time, tries)
     except TimeoutKilled as timed_out:
         log(f"WARNING: {timed_out}")
-        return Expansion(
-            (), "budget_exhausted", dict(EMPTY_SAMPLE_META), timed_out.wall_time, tries
-        )
+        return Expansion.failed("budget_exhausted", timed_out.wall_time, tries)
 
     # Every try was killed at the cap.
     if measured is None:
-        return Expansion((), "out_of_memory", dict(EMPTY_SAMPLE_META), wall_time, tries)
+        return Expansion.failed("out_of_memory", wall_time, tries)
 
     if debug_lines := [line for line in measured.stderr.splitlines() if line.startswith("DEBUG:")]:
         log(f"DEBUG[{s_expr}]:\n" + "\n".join(debug_lines))
@@ -462,11 +458,7 @@ class SamplePools:
 
     def drawn(self) -> dict[str, Expansion]:
         """Serialize finished draws for reporting."""
-        return {
-            s_expr: task.result()
-            for s_expr, task in self.tasks.items()
-            if task.done() and not task.cancelled() and task.exception() is None
-        }
+        return {s_expr: task.result() for s_expr, task in self.tasks.items()}
 
 
 # ------
@@ -474,8 +466,8 @@ class SamplePools:
 # ------
 
 
-class SearchFrontier(ABC):
-    """The work queue with the drawing logic once the queue runs empty.
+class SearchFrontier:
+    """The work queue with lazy pool drawing (DFS stack or BFS queue).
 
     Children are attempted in batches of `guides_per_attempt` siblings in
     `sample` order. A trailing partial batch is dropped.
@@ -483,6 +475,7 @@ class SearchFrontier(ABC):
 
     def __init__(
         self,
+        policy: SearchPolicy,
         guides_per_attempt: int,
         root: str,
         pools: SamplePools,
@@ -491,6 +484,7 @@ class SearchFrontier(ABC):
         *,
         alternate_halves: bool = False,
     ) -> None:
+        self.policy = policy
         self.guides_per_attempt = guides_per_attempt
         self.pools = pools
         self.trace = trace
@@ -500,19 +494,30 @@ class SearchFrontier(ABC):
         self.root = SearchNode(node_id=0, parent_id=None, depth=0, guide=None, s_expr=root)
         self._ids = itertools.count(1)
         self._seen: set[Guide] = set()
-        self._init_queue()
+        self._queue: deque[SearchNode | tuple[SearchNode, ...]] = deque([self.root])
 
-    @abstractmethod
-    def _init_queue(self) -> None:
-        """Initialize the frontier's backing queue(s) with `self.root`."""
-
-    @abstractmethod
     def queue_expansion(self, batch: tuple[SearchNode, ...]) -> None:
         """Queue `batch`'s nodes for expansion."""
+        if self.policy is SearchPolicy.DFS:
+            # Reversed, so the first sibling ends up on top.
+            self._queue.extend(reversed(batch))
+        else:
+            self._queue.extend(batch)
 
-    @abstractmethod
     async def pop(self) -> tuple[SearchNode, ...] | None:
         """The next batch, or `None` once the frontier or budget ran out."""
+        dfs = self.policy is SearchPolicy.DFS
+        while self._queue and not self.budget.expired():
+            item = self._queue.pop() if dfs else self._queue.popleft()
+            if isinstance(item, tuple):
+                return item
+            # Loop again, so a draw that used up the budget hands out nothing.
+            batches = await self._expand(item)
+            if dfs:
+                self._queue.extend(reversed(batches))
+            else:
+                self._queue.extendleft(reversed(batches))
+        return None
 
     async def _expand(self, node: SearchNode) -> list[tuple[SearchNode, ...]]:
         """Draw `node`'s pool, record its cost, and return the unseen children batched.
@@ -531,9 +536,7 @@ class SearchFrontier(ABC):
         # its tries stay those the shared draw ran.
         if deadline is not None and wall_time > deadline:
             wall_time = deadline
-            expansion = Expansion(
-                (), "budget_exhausted", dict(EMPTY_SAMPLE_META), wall_time, expansion.tries
-            )
+            expansion = Expansion.failed("budget_exhausted", wall_time, expansion.tries)
         self.budget.charge(wall_time)
 
         k = self.guides_per_attempt
@@ -590,59 +593,14 @@ class SearchFrontier(ABC):
         return batches
 
 
-class DfsFrontier(SearchFrontier):
-    """Follows one chain down before trying its siblings.
-
-    The stack holds undrawn nodes and ready batches; a node is drawn only once
-    it reaches the top, and its batches replace it.
-    """
-
-    _stack: deque[SearchNode | tuple[SearchNode, ...]]
-
-    def _init_queue(self) -> None:
-        self._stack = deque([self.root])
-
-    def queue_expansion(self, batch: tuple[SearchNode, ...]) -> None:
-        # Reversed, so the first sibling ends up on top.
-        self._stack.extend(reversed(batch))
-
-    async def pop(self) -> tuple[SearchNode, ...] | None:
-        while self._stack and not self.budget.expired():
-            top = self._stack.pop()
-            if isinstance(top, tuple):
-                return top
-            # Loop again, so a draw that used up the budget hands out nothing.
-            self._stack.extend(reversed(await self._expand(top)))
-        return None
-
-
-class BfsFrontier(SearchFrontier):
-    """Exhausts a depth before descending; draws only when no batch is ready."""
-
-    _to_expand: deque[SearchNode]
-    _ready: deque[tuple[SearchNode, ...]]
-
-    def _init_queue(self) -> None:
-        # Nodes whose pool is still to be drawn.
-        self._to_expand = deque([self.root])
-        self._ready = deque()
-
-    def queue_expansion(self, batch: tuple[SearchNode, ...]) -> None:
-        self._to_expand.extend(batch)
-
-    async def pop(self) -> tuple[SearchNode, ...] | None:
-        while self._to_expand and not self._ready and not self.budget.expired():
-            self._ready.extend(await self._expand(self._to_expand.popleft()))
-        return self._ready.popleft() if self._ready else None
-
-
 async def search_pair(
     args: SearchArgs, base_flags: list[str], limit: PrioritySlot, pools: SamplePools, pair: Pair
 ) -> PairTrace:
     """Run guided search for one pair, popping guide batches and queueing failed non-dead-ends."""
-    budget = Budget(max_time=args.max_pair_time, max_attempts=args.max_attempts)
+    budget = Budget(max_time=args.max_pair_time)
     trace = PairTrace(pair)
-    frontier = args.search_policy.frontier(
+    frontier = SearchFrontier(
+        args.search_policy,
         args.guides_per_attempt,
         pair.start,
         pools,
@@ -656,7 +614,7 @@ async def search_pair(
         if budget.expired():
             trace.stop_reason = "time_exhausted"
             break
-        if budget.max_attempts is not None and len(trace.attempts) >= budget.max_attempts:
+        if args.max_attempts is not None and len(trace.attempts) >= args.max_attempts:
             trace.stop_reason = "attempt_budget_exhausted"
             break
         batch = await frontier.pop()
@@ -737,12 +695,9 @@ async def search_pair(
 def summarize_pair(trace: PairTrace) -> dict[str, object]:
     """Collapse one search into a single guided-workflow row."""
     attempts = trace.attempts
-    successes = [attempt for attempt in attempts if attempt["reached"]]
-
-    # `decisive_attempt_peak_rss` is the one that reached the goal, or the last one tried if none did.
-    # `attempt_peak_rss_max` is the max across every attempt run, which is the pair cost end to end.
-    decisive = successes[0] if successes else (attempts[-1] if attempts else None)
-    attempt_peak = decisive["peak_rss"] if decisive else None
+    # Search stops on the first winning attempt, so the decisive attempt is always the last.
+    last = attempts[-1] if attempts else None
+    success = last if last and last["reached"] else None
 
     attempt_peaks = [attempt["peak_rss"] for attempt in attempts if attempt["peak_rss"] is not None]
     attempt_peak_max = max(attempt_peaks, default=None)
@@ -761,17 +716,25 @@ def summarize_pair(trace: PairTrace) -> dict[str, object]:
     ]
 
     # A root pool with nothing usable is a setup failure.
-    setup_status = trace.root_status
+    setup_status = trace.expansions[0]["status"] if trace.expansions else "unstarted"
     if setup_status == "ok" and not trace.expansions[0]["pushed"]:
         setup_status = "empty_pool"
+
+    # The last attempt's reason when one ran, otherwise why none did.
+    if success:
+        guided_stop_reason = None
+    elif last:
+        guided_stop_reason = last.get("stop_reason")
+    else:
+        guided_stop_reason = setup_status if setup_status != "ok" else trace.stop_reason
 
     return {
         "start": trace.pair.start,
         "goal": trace.pair.goal,
-        "guided_success": bool(successes),
+        "guided_success": success is not None,
         "search_stop_reason": trace.stop_reason,
-        "success_attempt": successes[0]["attempt"] if successes else None,
-        "success_depth": successes[0]["depth"] if successes else None,
+        "success_attempt": success["attempt"] if success else None,
+        "success_depth": success["depth"] if success else None,
         "attempts_run": len(attempts),
         "expansions_run": len(trace.expansions),
         "expansions_paid": sum(not exp["cached"] for exp in trace.expansions),
@@ -781,17 +744,12 @@ def summarize_pair(trace: PairTrace) -> dict[str, object]:
         "deepest_attempt": max((attempt["depth"] for attempt in attempts), default=None),
         "wall_time": sum(exp["wall_time"] for exp in trace.expansions)
         + sum(attempt["wall_time"] for attempt in attempts),
-        # The last attempt's reason when one ran, otherwise why none did.
-        "guided_stop_reason": None
-        if successes
-        else (
-            attempts[-1].get("stop_reason")
-            if attempts
-            else (setup_status if setup_status != "ok" else trace.stop_reason)
-        ),
+        "guided_stop_reason": guided_stop_reason,
         "guided_panic": any(attempt["panic"] for attempt in attempts),
         "setup_status": setup_status,
-        "decisive_attempt_peak_rss": attempt_peak,
+        # `decisive_attempt_peak_rss` is the winning attempt (or last tried);
+        # `attempt_peak_rss_max` is the max across every attempt run.
+        "decisive_attempt_peak_rss": last["peak_rss"] if last else None,
         "attempt_peak_rss_max": attempt_peak_max,
         "sample_peak_rss": sample_peak,
         "guided_peak_rss": max(rss_peaks, default=None),
@@ -813,7 +771,7 @@ def write_sample_pools(pools: SamplePools, out: Path) -> None:
 
 
 def report_results(
-    args: SearchArgs,
+    output: Path,
     traces: list[PairTrace],
     pools: SamplePools,
     elapsed: float,
@@ -822,22 +780,20 @@ def report_results(
 
     The baseline stays in its own folder, which `config.json` names under `baseline`.
     """
-    out = args.output
-
     attempt_rows = [row for trace in traces for row in trace.attempts]
     expansion_rows = [row for trace in traces for row in trace.expansions]
 
     attempts = pl.DataFrame(attempt_rows, schema=ATTEMPT_SCHEMA)
-    attempts.write_parquet(out / "attempts.parquet")
-    (out / "attempts.json").write_text(json.dumps(attempt_rows, indent=2))
+    attempts.write_parquet(output / "attempts.parquet")
+    (output / "attempts.json").write_text(json.dumps(attempt_rows, indent=2))
 
     expansions = pl.DataFrame(expansion_rows, schema=EXPANSION_SCHEMA)
-    expansions.write_parquet(out / "expansions.parquet")
+    expansions.write_parquet(output / "expansions.parquet")
 
     pairs = pl.DataFrame([summarize_pair(trace) for trace in traces], schema=PAIR_SCHEMA)
-    pairs.write_parquet(out / "pairs.parquet")
+    pairs.write_parquet(output / "pairs.parquet")
 
-    write_sample_pools(pools, out)
+    write_sample_pools(pools, output)
 
     reached_pairs = int(pairs["guided_success"].sum())
     total_pairs = len(pairs)
@@ -847,12 +803,12 @@ def report_results(
         f"Reached {reached_pairs}/{total_pairs} start/goal pairs "
         f"(reach rate {reach_rate:.2f}) in {attempts_run} attempt(s), "
         f"{len(pools)} distinct sample pool(s) and {timedelta(seconds=round(elapsed))}. "
-        f"Wrote {out / 'pairs.parquet'}"
+        f"Wrote {output / 'pairs.parquet'}"
     )
 
 
 async def search(
-    args: SearchArgs, limit: PrioritySlot, desc: str = "search", leave: bool = True
+    args: SearchArgs, output: Path, limit: PrioritySlot, desc: str = "search", leave: bool = True
 ) -> str:
     """Run the whole search, write its results, and return their one-line summary.
 
@@ -866,9 +822,9 @@ async def search(
     pairs = load_pairs(args.path, args.n_starts)
     check_baseline(args.baseline, args.baseline_key(), pairs)
 
-    args.output.mkdir(parents=True, exist_ok=True)
-    # Written first, so `experiment.py --rerun-aborted` can rerun a failed search.
-    (args.output / "config.json").write_text(json.dumps(args.model_dump(), indent=2, default=str))
+    output.mkdir(parents=True, exist_ok=True)
+    # Written first, so an aborted search is resumed in place on re-run.
+    (output / "config.json").write_text(json.dumps(args.model_dump(), indent=2, default=str))
 
     log(f"Searching {len(pairs)} (start, goal) pair(s)")
     # Only the processes hold slots, so a pair waiting on another pair's pool holds none.
@@ -885,7 +841,7 @@ async def search(
 
     # Offload large parquet/JSON dumps so sibling runs' event loop doesn't stall.
     summary = await asyncio.to_thread(
-        report_results, args, traces, pools, time.monotonic() - started
+        report_results, output, traces, pools, time.monotonic() - started
     )
     log(summary)
     return summary

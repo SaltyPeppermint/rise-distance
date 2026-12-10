@@ -18,7 +18,7 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
-from baseline import BaselineArgs, compute_baseline
+from baseline import ReplayArgs, compute_baseline
 from benchmode import benchmode_cgroup, benchmode_cpus, elevate
 from common import (
     EXPERIMENT_LOG,
@@ -95,27 +95,28 @@ def run_number(path: Path) -> int:
     return int(m.group()) if (m := re.match(r"\d+", path.name)) else 0
 
 
-def new_run_dir(output_base: Path, suffix: str, run: int | None = None) -> Path:
-    """Create the folder `<run>_<suffix>` in `output_base`, numbered after the last run by default."""
-    if run is None:
-        run = max(map(run_number, output_base.iterdir()), default=0) + 1
+def new_run_dir(output_base: Path, suffix: str) -> Path:
+    """Create the next numbered folder `<run>_<suffix>` in `output_base`."""
+    run = max(map(run_number, output_base.iterdir()), default=0) + 1
     out_dir = output_base / f"{run}_{suffix}"
     out_dir.mkdir()
     return out_dir
 
 
-async def run_guided_search(args: SearchArgs, limit: PrioritySlot, label: str) -> None:
+async def run_guided_search(
+    args: SearchArgs, output: Path, limit: PrioritySlot, label: str
+) -> None:
     """Run one guided search, logging to `experiment.log` in its folder.
 
     A failed run is only warned about, so it does not cancel the others.
     """
     try:
-        with log_to(RUN_LOG, args.output / "experiment.log"):
+        with log_to(RUN_LOG, output / "experiment.log"):
             flags = args.model_dump()
             width = max(map(len, flags))
             log("FLAGS:\n" + "\n".join(f"    {k:<{width}} : {v}" for k, v in flags.items()))
             try:
-                summary = await search(args, limit, desc=label, leave=False)
+                summary = await search(args, output, limit, desc=label, leave=False)
             except Exception:
                 log(traceback.format_exc())
                 raise
@@ -125,25 +126,24 @@ async def run_guided_search(args: SearchArgs, limit: PrioritySlot, label: str) -
     log(f"{label}: {summary}")
 
 
-async def run_all(runs: list[SearchArgs], slots: PrioritySemaphore) -> None:
+async def run_all(
+    runs: list[tuple[SearchArgs, Path]], n_pairs: int, slots: PrioritySemaphore
+) -> None:
     """Run every guided search at once, earlier runs taking precedence for `slots`."""
     # Each run is labelled by its number plus the flags that differ between runs.
-    dumps = [args.model_dump(exclude={"output"}) for args in runs]
+    dumps = [args.model_dump() for args, _ in runs]
     distinct = [key for key in dumps[0] if len({repr(dump[key]) for dump in dumps}) > 1]
 
-    problems = {(args.path, args.n_starts) for args in runs}
-    counts = {len(load_pairs(*problem)) for problem in problems}
-    pairs = str(min(counts)) if len(counts) == 1 else f"{min(counts)}-{max(counts)}"
     varying = f", varying {', '.join(distinct)}" if distinct else ""
     cpus = ",".join(map(str, slots.cpus))
     log(
-        f"Running {len(runs)} guided search(es) over {pairs} pair(s) "
+        f"Running {len(runs)} guided search(es) over {n_pairs} pair(s) "
         f"on {len(slots.cpus)} isolated core(s) ({cpus}){varying}"
     )
     # Padded per column, so the labels (and with them the bars) line up.
     cells = [
-        [str(run_number(args.output)), *(f"{key}={dump[key]}" for key in distinct)]
-        for args, dump in zip(runs, dumps, strict=True)
+        [str(run_number(output)), *(f"{key}={dump[key]}" for key in distinct)]
+        for (_, output), dump in zip(runs, dumps, strict=True)
     ]
     widths = [max(map(len, column)) for column in zip(*cells, strict=True)]
     labels = [
@@ -151,13 +151,13 @@ async def run_all(runs: list[SearchArgs], slots: PrioritySemaphore) -> None:
         for row in cells
     ]
     async with asyncio.TaskGroup() as group:
-        for priority, (args, label) in enumerate(zip(runs, labels, strict=True)):
-            group.create_task(run_guided_search(args, slots.at(priority), label))
+        for priority, ((args, output), label) in enumerate(zip(runs, labels, strict=True)):
+            group.create_task(run_guided_search(args, output, slots.at(priority), label))
 
 
 def config_key(args: SearchArgs) -> str:
-    """Canonical key for matching a run's settings independent of its output directory."""
-    return json.dumps(args.model_dump(exclude={"output"}), sort_keys=True, default=str)
+    """Canonical key for matching a run's settings."""
+    return json.dumps(args.model_dump(), sort_keys=True, default=str)
 
 
 def existing_runs(base: Path) -> tuple[set[str], dict[str, Path]]:
@@ -172,8 +172,8 @@ def existing_runs(base: Path) -> tuple[set[str], dict[str, Path]]:
             continue
         try:
             config = json.loads(config_path.read_text())
-            config["output"] = run_dir
-            key = config_key(SearchArgs(**config))
+            config.pop("output", None)
+            key = config_key(SearchArgs.model_validate(config))
         except ValueError as e:
             log(f"Ignoring incompatible config in {run_dir}: {e}")
             continue
@@ -199,9 +199,8 @@ async def generate_problems(slots: PrioritySemaphore, language: str, problems: P
         min_rss="500M",
         max_rss="2G",
         goals=1,
-        output=problems,
     )
-    log(await generate(args, slots.at(0)))
+    log(await generate(args, problems, slots.at(0)))
 
 
 async def experiment(slots: PrioritySemaphore, language: str) -> None:
@@ -210,7 +209,7 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
     output_base.mkdir(parents=True, exist_ok=True)
     suffix = f"{datetime.now().astimezone():%Y-%m-%dT%H:%M}_{git_short_hash()}"
 
-    with log_to(EXPERIMENT_LOG, DATA_BASE / EXPERIMENT / language / "experiment.log", "a"):
+    with log_to(EXPERIMENT_LOG, output_base.parent / "experiment.log", "a"):
         log(f"=== {language} ({suffix}) ===")
 
         # PROBLEM GENERATION (automatic when the problem folder does not yet exist)
@@ -222,10 +221,8 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
             await generate_problems(slots, language, problems)
 
         # BASELINE, shared by every run below
-        baseline_args = BaselineArgs.model_validate(
-            {**BASELINE_FLAGS, "path": problems, "output": baseline}
-        )
-        log(await compute_baseline(baseline_args, slots.at(0)))
+        baseline_args = ReplayArgs.model_validate({**BASELINE_FLAGS, "path": problems})
+        log(await compute_baseline(baseline_args, baseline, slots.at(0)))
 
         # GRID SEARCH
         # Validated before any run folder is created; skip completed and resume aborted in place.
@@ -237,23 +234,22 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
                     **dict(zip(GRID, values)),
                     "path": problems,
                     "baseline": baseline,
-                    "output": output_base,
                 }
             )
             for budget, values in itertools.product(BUDGETS, itertools.product(*GRID.values()))
         ]
         completed, aborted = existing_runs(output_base)
-        runs = []
+        runs: list[tuple[SearchArgs, Path]] = []
         skipped = resumed = created = 0
         for args in desired:
             key = config_key(args)
             if key in completed:
                 skipped += 1
             elif key in aborted:
-                runs.append(args.model_copy(update={"output": aborted[key]}))
+                runs.append((args, aborted[key]))
                 resumed += 1
             else:
-                runs.append(args.model_copy(update={"output": new_run_dir(output_base, suffix)}))
+                runs.append((args, new_run_dir(output_base, suffix)))
                 created += 1
 
         if skipped or resumed:
@@ -264,7 +260,7 @@ async def experiment(slots: PrioritySemaphore, language: str) -> None:
         if not runs:
             return
 
-        await run_all(runs, slots)
+        await run_all(runs, len(load_pairs(problems, baseline_args.n_starts)), slots)
 
 
 async def run_languages(slots: PrioritySemaphore, languages: list[str]) -> int:

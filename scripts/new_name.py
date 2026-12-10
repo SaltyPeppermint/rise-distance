@@ -132,7 +132,7 @@ BIRDS = [
 
 
 def main() -> None:
-    used = {p.name for p in Path("data").glob("*/*")}
+    used = {p.name for p in (*Path("data").glob("*"), *Path("data/archive").glob("*"))}
     while (name := f"{random.choice(ADJECTIVES)}-{random.choice(BIRDS)}") in used:
         pass
     print(name)
