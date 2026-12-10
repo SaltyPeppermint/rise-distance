@@ -96,40 +96,20 @@ def _panel_title(text: str) -> alt.TitleParams:
     return alt.TitleParams(text, fontSize=11, fontWeight="normal")
 
 
-def _titled[T: (alt.Chart, alt.FacetChart)](
-    chart: T, title: str, show: bool = True
-) -> T | alt.FacetChart:
-    return chart.properties(title=_panel_title(title)) if show else chart
-
-
-def _left_row(field: str, sort: Sequence[str], labels: bool = True) -> alt.Row:
+def _left_row(field: str, sort: Sequence[str]) -> alt.Row:
     """One facet row per category, labelled on the left like a y-axis."""
-    header = (
-        # Right-aligned header labels reserve twice their width, hence left.
-        alt.Header(labelAngle=0, labelAlign="left", labelOrient="left")
-        if labels
-        else alt.Header(labels=False)
-    )
+    # Right-aligned header labels reserve twice their width, hence left.
+    header = alt.Header(labelAngle=0, labelAlign="left", labelOrient="left")
     return alt.Row(field, sort=list(sort), header=header)
 
 
-def _region_row(meta: Meta, labels: bool = True) -> alt.Row:
-    return _left_row("sample_region:N", meta.regions, labels=labels)
+def _region_row(meta: Meta) -> alt.Row:
+    return _left_row("sample_region:N", meta.regions)
 
 
-def _grid(
-    meta: Meta,
-    row_labels: bool = True,
-    col_labels: bool = True,
-    *,
-    by_policy: bool = False,
-) -> dict:
+def _grid(meta: Meta, col_labels: bool = True, *, by_policy: bool = False) -> dict:
     """Row and column channels for a sample_region × setting (or policy × setting) grid."""
-    row = (
-        _left_row("search_policy:N", meta.policies, labels=row_labels)
-        if by_policy
-        else _region_row(meta, labels=row_labels)
-    )
+    row = _left_row("search_policy:N", meta.policies) if by_policy else _region_row(meta)
     col_header = (
         alt.Header(labelExpr="split(datum.label, ' · ')")
         if col_labels
@@ -142,6 +122,35 @@ def _grid(
     }
 
 
+def _policy_stack[T: (alt.Chart, alt.HConcatChart, alt.FacetChart)](
+    meta: Meta,
+    build: Callable[[str, bool, bool], T],
+    *,
+    spacing: int = 16,
+) -> T | alt.VConcatChart:
+    """Stack one left-titled section per search policy when multiple policies are present."""
+    policies = meta.policies
+    if len(policies) == 1:
+        return build(policies[0], True, True)
+    sections = [
+        build(policy, i == 0, i == len(policies) - 1).properties(
+            title=alt.TitleParams(
+                policy,
+                orient="left",
+                angle=0,
+                align="right",
+                anchor="middle",
+                baseline="middle",
+                fontSize=11,
+                fontWeight="bold",
+                offset=12,
+            )
+        )
+        for i, policy in enumerate(policies)
+    ]
+    return alt.vconcat(*sections, spacing=spacing)
+
+
 def _by_policy[T: (alt.Chart, alt.HConcatChart)](
     meta: Meta,
     title: str,
@@ -149,29 +158,8 @@ def _by_policy[T: (alt.Chart, alt.HConcatChart)](
     *,
     spacing: int = 16,
 ) -> T | alt.VConcatChart | alt.FacetChart:
-    """Stack one titled section per search policy when multiple policies are present."""
-    policies = meta.policies
-    if len(policies) == 1:
-        chart: T | alt.VConcatChart = build(policies[0], True, True)
-    else:
-        sections = [
-            build(policy, i == 0, i == len(policies) - 1).properties(
-                title=alt.TitleParams(
-                    policy,
-                    orient="left",
-                    angle=0,
-                    align="right",
-                    anchor="middle",
-                    baseline="middle",
-                    fontSize=11,
-                    fontWeight="bold",
-                    offset=12,
-                )
-            )
-            for i, policy in enumerate(policies)
-        ]
-        chart = alt.vconcat(*sections, spacing=spacing)
-    return chart.properties(title=_title(title, meta))
+    """Stack one titled section per search policy under a chart title."""
+    return _policy_stack(meta, build, spacing=spacing).properties(title=_title(title, meta))
 
 
 def _max_val(frame: pl.DataFrame, col: str) -> float:
@@ -321,9 +309,8 @@ def peak_memory(
     slot_hi = float(binned.select(pl.col("slot_end_mib").max()).item())
     hist_max = _max_val(binned, "count")
 
-    def section(policy: str, first: bool, last: bool) -> alt.HConcatChart:
+    def scatter_section(policy: str, first: bool, last: bool) -> alt.FacetChart:
         comp_sub = comparison.filter(pl.col("search_policy") == policy)
-        bin_sub = binned.filter(pl.col("search_policy") == policy)
         points = alt.Chart(
             mark=alt.MarkDef(type="circle", size=30, opacity=0.5, color=GUIDED_COLOR)
         ).encode(
@@ -347,14 +334,15 @@ def peak_memory(
                 alt.Tooltip("peak_ratio:Q", format=".3f"),
             ],
         )
-        scatter = _titled(
+        return (
             alt.layer(diagonal, points, data=comp_sub)
             .properties(width=CELL_WIDTH, height=CELL_WIDTH)
-            .facet(**_grid(meta, col_labels=first)),
-            f"{guided_scope} vs brute-force peak RSS",
-            first,
+            .facet(**_grid(meta, col_labels=first))
         )
-        hist = _titled(
+
+    def hist_section(policy: str, first: bool, last: bool) -> alt.Chart:
+        bin_sub = binned.filter(pl.col("search_policy") == policy)
+        return (
             alt.Chart(bin_sub, mark="bar")
             .encode(
                 x=alt.X(
@@ -367,7 +355,7 @@ def peak_memory(
                 y=alt.Y("count:Q", title=_pairs(meta), scale=alt.Scale(domain=[0, hist_max])),
                 # Range bars (x + x2) need an explicit baseline.
                 y2=alt.datum(0),
-                **_grid(meta, row_labels=False, col_labels=first),
+                **_grid(meta, col_labels=first),
                 color=_ordered_color("outcome:N", BRUTE_COST_OUTCOMES, BRUTE_COST_COLORS),
                 tooltip=[
                     *GRID_TOOLTIP,
@@ -380,13 +368,16 @@ def peak_memory(
                     alt.Tooltip("bin_end_mib:Q", format=".0f", title="bucket to (MiB)"),
                 ],
             )
-            .properties(width=CELL_WIDTH, height=CELL_WIDTH),
-            "brute-force peak RSS by guided outcome",
-            first,
+            .properties(width=CELL_WIDTH, height=CELL_WIDTH)
         )
-        return alt.hconcat(scatter, hist, spacing=24)
 
-    return _by_policy(meta, "Peak memory", section)
+    scatter = _policy_stack(meta, scatter_section).properties(
+        title=_panel_title(f"{guided_scope} vs brute-force peak RSS")
+    )
+    hist = _policy_stack(meta, hist_section).properties(
+        title=_panel_title("brute-force peak RSS by guided outcome")
+    )
+    return alt.hconcat(scatter, hist, spacing=24).properties(title=_title("Peak memory", meta))
 
 
 def _pairwise_matrix(
@@ -592,87 +583,65 @@ def pairwise_solved(diff: pl.DataFrame, meta: Meta) -> alt.HConcatChart:
 
 
 def _measure_panel(
-    counts: pl.DataFrame,
     full: pl.DataFrame,
     axis_title: str,
     title: str,
     meta: Meta,
-    *,
-    first_col: bool,
-    first_row: bool,
-    last_row: bool,
-) -> alt.Chart | alt.FacetChart:
-    """One `search_effort` subplot over power-of-two buckets."""
+) -> alt.Chart | alt.VConcatChart:
+    """One `search_effort` subplot over power-of-two buckets, stacked by policy."""
     unit = _pairs(meta)
     y_max = _max_val(full, "count")
-    chart = (
-        alt.Chart(counts, mark="bar")
-        .encode(
-            x=_pow2_x(full, axis_title if last_row else None),
-            xOffset=alt.XOffset("measure:N", sort=list(MEASURE_ORDER)),
-            y=alt.Y(
-                "count:Q",
-                title=unit if first_col else None,
-                scale=alt.Scale(domain=[0, y_max]),
-            ),
-            color=_ordered_color("measure:N", MEASURE_ORDER, MEASURE_COLORS),
-            **_grid(meta, row_labels=first_col, col_labels=first_row),
-            tooltip=[
-                *GRID_TOOLTIP,
-                "measure:N",
-                alt.Tooltip("range:O", title=axis_title),
-                alt.Tooltip("count:Q", title=unit),
-            ],
+
+    def section(policy: str, first: bool, last: bool) -> alt.Chart:
+        return (
+            alt.Chart(full.filter(pl.col("search_policy") == policy), mark="bar")
+            .encode(
+                x=_pow2_x(full, axis_title if last else None),
+                xOffset=alt.XOffset("measure:N", sort=list(MEASURE_ORDER)),
+                y=alt.Y("count:Q", title=unit, scale=alt.Scale(domain=[0, y_max])),
+                color=_ordered_color("measure:N", MEASURE_ORDER, MEASURE_COLORS),
+                **_grid(meta, col_labels=first),
+                tooltip=[
+                    *GRID_TOOLTIP,
+                    "measure:N",
+                    alt.Tooltip("range:O", title=axis_title),
+                    alt.Tooltip("count:Q", title=unit),
+                ],
+            )
+            .properties(width=CELL_WIDTH, height=CELL_HEIGHT)
         )
-        .properties(width=CELL_WIDTH, height=CELL_HEIGHT)
-    )
-    return _titled(chart, title, first_row)
+
+    return _policy_stack(meta, section).properties(title=_panel_title(title))
 
 
-def search_effort(
-    effort: dict[str, pl.DataFrame], meta: Meta
-) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
+def search_effort(effort: dict[str, pl.DataFrame], meta: Meta) -> alt.HConcatChart:
     """Attempts, search-tree depth, and wall time side by side."""
     panels = (
         ("attempts", "attempts", "attempts"),
         ("depth", "search-tree depth", "search depth"),
         ("time", "wall time (s)", "wall time"),
     )
-
-    def section(policy: str, first: bool, last: bool) -> alt.HConcatChart:
-        return alt.hconcat(
-            *(
-                _measure_panel(
-                    effort[key].filter(pl.col("search_policy") == policy),
-                    effort[key],
-                    axis_title,
-                    title,
-                    meta,
-                    first_col=i == 0,
-                    first_row=first,
-                    last_row=last,
-                )
-                for i, (key, axis_title, title) in enumerate(panels)
-            ),
-            spacing=24,
-        )
-
-    return _by_policy(meta, "Search effort", section)
+    return alt.hconcat(
+        *(
+            _measure_panel(effort[key], axis_title, title, meta)
+            for key, axis_title, title in panels
+        ),
+        spacing=24,
+    ).properties(title=_title("Search effort", meta))
 
 
-def sampling_overhead(
-    overhead: tuple[pl.DataFrame, pl.DataFrame], meta: Meta
-) -> alt.HConcatChart | alt.VConcatChart | alt.FacetChart:
+def sampling_overhead(overhead: tuple[pl.DataFrame, pl.DataFrame], meta: Meta) -> alt.HConcatChart:
     """`sample` retry counts next to the share of wall time lost to RSS-killed tries."""
     tries, killed = overhead
     tries_max = _max_val(tries, "count")
     killed_max = _max_val(killed, "killed_share")
 
-    def section(policy: str, first: bool, last: bool) -> alt.HConcatChart:
-        tries_sub = tries.filter(pl.col("search_policy") == policy)
-        killed_sub = killed.filter(pl.col("search_policy") == policy)
-        tries_panel = _titled(
-            alt.Chart(tries_sub, mark=alt.MarkDef(type="bar", color=NEUTRAL_COLOR))
+    def tries_section(policy: str, first: bool, last: bool) -> alt.Chart:
+        return (
+            alt.Chart(
+                tries.filter(pl.col("search_policy") == policy),
+                mark=alt.MarkDef(type="bar", color=NEUTRAL_COLOR),
+            )
             .encode(
                 x=_pow2_x(tries, "sample tries per draw" if last else None),
                 y=alt.Y(
@@ -687,12 +656,15 @@ def sampling_overhead(
                     alt.Tooltip("count:Q", title="draws"),
                 ],
             )
-            .properties(width=CELL_WIDTH, height=CELL_HEIGHT),
-            "sample tries",
-            first,
+            .properties(width=CELL_WIDTH, height=CELL_HEIGHT)
         )
-        killed_panel = _titled(
-            alt.Chart(killed_sub, mark=alt.MarkDef(type="bar", color=FAILURE_COLOR))
+
+    def killed_section(policy: str, first: bool, last: bool) -> alt.Chart:
+        return (
+            alt.Chart(
+                killed.filter(pl.col("search_policy") == policy),
+                mark=alt.MarkDef(type="bar", color=FAILURE_COLOR),
+            )
             .encode(
                 x=alt.X(
                     "killed_share:Q",
@@ -701,7 +673,7 @@ def sampling_overhead(
                     axis=alt.Axis(format="%"),
                 ),
                 y=alt.Y("setting:N", sort=meta.settings),
-                row=_region_row(meta, labels=False),
+                row=_region_row(meta),
                 tooltip=[
                     *GRID_TOOLTIP,
                     alt.Tooltip("killed_share:Q", format=".1%", title="killed share"),
@@ -711,13 +683,16 @@ def sampling_overhead(
                     "draws:Q",
                 ],
             )
-            .properties(width=CELL_WIDTH * 2, height=CELL_HEIGHT),
-            "time lost to killed tries",
-            first,
+            .properties(width=CELL_WIDTH * 2, height=CELL_HEIGHT)
         )
-        return alt.hconcat(tries_panel, killed_panel, spacing=24)
 
-    return _by_policy(meta, "Sampling overhead", section)
+    tries_panel = _policy_stack(meta, tries_section).properties(title=_panel_title("sample tries"))
+    killed_panel = _policy_stack(meta, killed_section).properties(
+        title=_panel_title("time lost to killed tries")
+    )
+    return alt.hconcat(tries_panel, killed_panel, spacing=24).properties(
+        title=_title("Sampling overhead", meta)
+    )
 
 
 def egraph_density(
@@ -780,7 +755,7 @@ def egraph_density(
             y=alt.Y("share:Q", title="share of planned pairs", axis=alt.Axis(format="%")),
             color=_ordered_color("outcome:N", REGION_OUTCOME_ORDER, REGION_OUTCOME_COLORS),
             order=alt.Order("outcome_rank:Q", sort="ascending"),
-            **_grid(meta, row_labels=False, by_policy=True),
+            **_grid(meta, by_policy=True),
             tooltip=[
                 alt.Tooltip("search_policy:N", title="search"),
                 "setting:N",
